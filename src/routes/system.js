@@ -4,6 +4,7 @@ import rateLimit from 'express-rate-limit'
 import { prisma } from '../lib/prisma.js'
 import { verifyPassword, signAccessToken } from '../lib/auth.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
+import { sendInvoiceEmail } from '../lib/mailer.js' // <-- Added import
 
 const router = Router()
 
@@ -183,14 +184,14 @@ router.get('/metrics', async (req, res, next) => {
 })
 
 // ---------------------------------------------------------------------------
-// 2b. Search / list businesses  (NEW)
+// 2b. Search / list businesses
 // ---------------------------------------------------------------------------
 
 router.get('/businesses', async (req, res, next) => {
   try {
     const parsed = z.object({
       q: z.string().trim().optional(),
-      status: z.enum(['ACTIVE', 'SUSPENDED', 'CANCELLED']).optional(),
+      status: z.enum(['ACTIVE', 'TRIAL', 'SUSPENDED', 'CANCELLED']).optional(),
       planCode: z.string().optional(),
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(100).default(20),
@@ -287,7 +288,7 @@ router.patch('/business/:id/toggle', async (req, res, next) => {
 })
 
 // ---------------------------------------------------------------------------
-// 4b. Extend subscription  (NEW)  — push currentPeriodEnd out N days
+// 4b. Extend subscription
 // ---------------------------------------------------------------------------
 
 router.patch('/business/:id/extend', async (req, res, next) => {
@@ -321,7 +322,7 @@ router.patch('/business/:id/extend', async (req, res, next) => {
 })
 
 // ---------------------------------------------------------------------------
-// 4c. Impersonate a business owner  (NEW)
+// 4c. Impersonate a business owner
 // ---------------------------------------------------------------------------
 
 router.post('/business/:id/impersonate', async (req, res, next) => {
@@ -386,7 +387,7 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
 })
 
 // ---------------------------------------------------------------------------
-// 5b. List invoices  (NEW)
+// 5b. List invoices
 // ---------------------------------------------------------------------------
 
 router.get('/invoices', async (req, res, next) => {
@@ -428,7 +429,7 @@ router.get('/invoices', async (req, res, next) => {
 })
 
 // ---------------------------------------------------------------------------
-// 5c. Create manual invoice  (NEW)
+// 5c. Create manual invoice
 // ---------------------------------------------------------------------------
 
 router.post('/invoices', async (req, res, next) => {
@@ -441,9 +442,10 @@ router.post('/invoices', async (req, res, next) => {
     }).safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() })
 
+    // Include the owner's email so we can send the invoice
     const business = await prisma.business.findUnique({
       where: { id: parsed.data.businessId },
-      select: { id: true },
+      include: { users: { where: { role: 'OWNER' }, take: 1 } }
     })
     if (!business) return res.status(404).json({ error: 'Business not found' })
 
@@ -457,12 +459,48 @@ router.post('/invoices', async (req, res, next) => {
       },
     })
 
+    // Send the email asynchronously (don't block the API response if email is slow)
+    const ownerEmail = business.users[0]?.email
+    if (ownerEmail) {
+      sendInvoiceEmail(ownerEmail, business.name, invoice).then((result) => {
+        if (!result.success) console.error(`Failed to email invoice to ${ownerEmail}`)
+      })
+    }
+
     await audit(req, 'INVOICE_CREATED', 'Invoice', invoice.id, {
       businessId: parsed.data.businessId,
       amountKes: parsed.data.amountKes,
+      emailedTo: ownerEmail || 'NONE'
     })
 
     res.status(201).json(invoice)
+  } catch (error) { next(error) }
+})
+
+// ---------------------------------------------------------------------------
+// 5d. Email an existing invoice
+// ---------------------------------------------------------------------------
+
+router.post('/invoice/:id/email', async (req, res, next) => {
+  try {
+    const invoice = await prisma.invoice.findUnique({
+      where: { id: req.params.id },
+      include: {
+        business: {
+          include: { users: { where: { role: 'OWNER' }, take: 1 } }
+        }
+      }
+    })
+    if (!invoice) return res.status(404).json({ error: 'Invoice not found' })
+
+    const ownerEmail = invoice.business.users[0]?.email
+    if (!ownerEmail) return res.status(400).json({ error: 'Business owner has no email address' })
+
+    const result = await sendInvoiceEmail(ownerEmail, invoice.business.name, invoice)
+    if (!result.success) throw new Error('Email provider failed')
+
+    await audit(req, 'INVOICE_EMAILED', 'Invoice', invoice.id, { sentTo: ownerEmail })
+    res.json({ success: true, message: 'Email sent' })
   } catch (error) { next(error) }
 })
 
@@ -623,7 +661,7 @@ router.delete('/plans/:id', async (req, res, next) => {
 })
 
 // ---------------------------------------------------------------------------
-// 11. Audit log  (NEW)
+// 11. Audit log
 // ---------------------------------------------------------------------------
 
 router.get('/audit', async (req, res, next) => {

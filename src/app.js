@@ -19,7 +19,7 @@ export function createApp() {
     res.json({ status: 'ok', db: 'mysql', time: new Date().toISOString() })
   )
 
-  // Mount all routes
+  // Mount all routes...
   app.use('/api', routes)
 
   // Error handling

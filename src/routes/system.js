@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
-import { verifyPassword, signAccessToken } from '../lib/auth.js' // Use your existing auth functions
+import { verifyPassword, signAccessToken } from '../lib/auth.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
 
 const router = Router()
@@ -9,15 +9,12 @@ const router = Router()
 router.post('/login', async (req, res, next) => {
   try {
     const { email, password } = req.body
-    
     const user = await prisma.user.findUnique({ where: { email } })
     
-    // Must exist, must be SUPER_ADMIN, and password must match
     if (!user || user.role !== 'SUPER_ADMIN' || !(await verifyPassword(password, user.passwordHash))) {
       return res.status(401).json({ error: 'Invalid admin credentials' })
     }
 
-    // Generate standard access token
     const accessToken = signAccessToken({ 
       sub: user.id, 
       businessId: user.businessId, 
@@ -26,14 +23,9 @@ router.post('/login', async (req, res, next) => {
     })
     
     res.json({ token: accessToken })
-  } catch (error) {
-    next(error)
-  }
+  } catch (error) { next(error) }
 })
 
-// ---------------------------------------------------------
-// All routes below are protected by requireAuth + requireRole
-// ---------------------------------------------------------
 router.use(requireAuth)
 router.use(requireRole('SUPER_ADMIN'))
 
@@ -42,7 +34,6 @@ router.get('/metrics', async (req, res, next) => {
   try {
     const totalBusinesses = await prisma.business.count()
     const totalRepairs = await prisma.repairTicket.count()
-    
     const revenue = await prisma.payment.aggregate({ _sum: { amount: true } })
     
     const activeSubs = await prisma.subscription.findMany({
@@ -105,7 +96,7 @@ router.get('/business/:id', async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
-// 4. Toggle Business Status
+// 4. Toggle Business Status (Lock/Unlock)
 router.patch('/business/:id/toggle', async (req, res, next) => {
   try {
     const business = await prisma.business.findUnique({ where: { id: req.params.id } })
@@ -125,7 +116,18 @@ router.patch('/business/:id/toggle', async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
-// 5. Force Activate Subscription--
+// 5. Mark Invoice as Paid (Manual M-Pesa Verification)
+router.patch('/invoice/:id/pay', async (req, res, next) => {
+  try {
+    await prisma.invoice.update({
+      where: { id: req.params.id },
+      data: { status: 'paid', paidAt: new Date() }
+    })
+    res.json({ success: true })
+  } catch (error) { next(error) }
+})
+
+// 6. Force Activate Subscription (Grant Free Time)
 router.post('/business/:id/activate', async (req, res, next) => {
   try {
     const { planCode, days } = req.body
@@ -143,6 +145,66 @@ router.post('/business/:id/activate', async (req, res, next) => {
       data: { status: 'ACTIVE' }
     })
 
+    res.json({ success: true })
+  } catch (error) { next(error) }
+})
+
+// 7. Get All Plans
+router.get('/plans', async (req, res, next) => {
+  try {
+    const plans = await prisma.plan.findMany({ orderBy: { priceKes: 'asc' } })
+    res.json(plans)
+  } catch (error) { next(error) }
+})
+
+// 8. Create Plan
+router.post('/plans', async (req, res, next) => {
+  try {
+    const { code, name, priceKes, maxBranches, maxUsers, maxRepairs, isActive } = req.body
+    const plan = await prisma.plan.create({
+      data: { 
+        code: code.toLowerCase().replace(/\s+/g, '-'),
+        name, 
+        priceKes: parseFloat(priceKes), 
+        maxBranches: parseInt(maxBranches), 
+        maxUsers: parseInt(maxUsers), 
+        maxRepairs: maxRepairs ? parseInt(maxRepairs) : null,
+        isActive: isActive ?? true
+      }
+    })
+    res.status(201).json(plan)
+  } catch (error) { next(error) }
+})
+
+// 9. Update Plan
+router.patch('/plans/:id', async (req, res, next) => {
+  try {
+    const { name, priceKes, maxBranches, maxUsers, maxRepairs, isActive } = req.body
+    const plan = await prisma.plan.update({
+      where: { id: req.params.id },
+      data: { 
+        name, 
+        priceKes: parseFloat(priceKes), 
+        maxBranches: parseInt(maxBranches), 
+        maxUsers: parseInt(maxUsers), 
+        maxRepairs: maxRepairs ? parseInt(maxRepairs) : null,
+        isActive
+      }
+    })
+    res.json(plan)
+  } catch (error) { next(error) }
+})
+
+// 10. Delete Plan
+router.delete('/plans/:id', async (req, res, next) => {
+  try {
+    const activeSubs = await prisma.subscription.count({
+      where: { planId: req.params.id, status: 'ACTIVE' }
+    })
+    if (activeSubs > 0) {
+      return res.status(400).json({ error: `Cannot delete: ${activeSubs} active businesses are using this plan.` })
+    }
+    await prisma.plan.delete({ where: { id: req.params.id } })
     res.json({ success: true })
   } catch (error) { next(error) }
 })

@@ -325,6 +325,14 @@ model SaleItem {
   @@index([partId])
 }
 
+model SystemAdmin {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  createdAt    DateTime @default(now())
+}
+
 // ─── PAYMENTS ────────────────────────────────────────
 model Payment {
   id             String        @id @default(cuid())

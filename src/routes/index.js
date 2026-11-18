@@ -7,7 +7,7 @@ import saleRouter from './sales.js'
 import paymentRouter from './payments.js'
 import dashboardRouter from './dashboard.js'
 import systemRouter from './system.js'
-import billingRouter from './billing.js' // <-- Add this
+import billingRouter from './billing.js' 
 
 const router = Router()
 

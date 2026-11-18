@@ -22,7 +22,7 @@ export function createApp() {
     : [
         'https://repairhubweb.netlify.app',
         'http://localhost:3000',
-        'http://localhost:3002' // Added this in case your admin panel runs on 3002
+        'http://localhost:3002' // Added this in case your admin panel runs on 3002cc
       ]
 
   app.use(cors({

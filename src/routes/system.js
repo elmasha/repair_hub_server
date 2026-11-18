@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken'
 
 const router = Router()
 
-// --- Auth & Middleware ---
+// 1. Master Login
 router.post('/login', async (req, res) => {
   const { email, password } = req.body
   if (email !== process.env.MASTER_EMAIL || password !== process.env.MASTER_PASSWORD) {
@@ -14,89 +14,135 @@ router.post('/login', async (req, res) => {
   res.json({ token })
 })
 
+// 2. Middleware
 const requireSystemAdmin = (req, res, next) => {
   const token = req.headers.authorization?.split(' ')[1]
+  if (!token) return res.status(401).json({ error: 'Unauthorized' })
   try {
     const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET)
-    if (decoded.type !== 'SYSTEM_ADMIN') throw new Error()
+    if (decoded.type !== 'SYSTEM_ADMIN') throw new Error('Not admin')
     next()
-  } catch (e) { res.status(401).json({ error: 'Unauthorized' }) }
+  } catch (e) { res.status(401).json({ error: 'Invalid admin token' }) }
 }
 
-router.use(requireSystemAdmin)
+// 3. Get Platform Metrics & All Businesses
+router.get('/metrics', requireSystemAdmin, async (req, res, next) => {
+  try {
+    const totalBusinesses = await prisma.business.count()
+    const totalRepairs = await prisma.repairTicket.count()
+    
+    // What the merchants made
+    const revenue = await prisma.payment.aggregate({ _sum: { amount: true } })
+    
+    // What YOU make (SaaS MRR)
+    const activeSubs = await prisma.subscription.findMany({
+      where: { status: 'ACTIVE' },
+      include: { plan: true }
+    })
+    
+    let platformMRR = 0
+    const planBreakdown = {}
 
-// --- Platform Overview ---
-router.get('/metrics', async (req, res) => {
-  const totalBusinesses = await prisma.business.count()
-  const totalRepairs = await prisma.repairTicket.count()
-  const revenue = await prisma.payment.aggregate({ _sum: { amount: true } })
-  
-  const businesses = await prisma.business.findMany({
-    include: { 
-      subscription: { include: { plan: true } },
-      _count: { select: { users: true, repairs: true } }
-    },
-    orderBy: { createdAt: 'desc' }
-  })
+    activeSubs.forEach(sub => {
+      const price = sub.plan.priceKes
+      platformMRR += price
+      if (!planBreakdown[sub.plan.name]) {
+        planBreakdown[sub.plan.name] = { count: 0, revenue: 0 }
+      }
+      planBreakdown[sub.plan.name].count += 1
+      planBreakdown[sub.plan.name].revenue += price
+    })
 
-  res.json({
-    stats: { totalBusinesses, totalRepairs, totalRevenue: revenue._sum.amount || 0 },
-    businesses
-  })
+    // Actual money collected via Invoices
+    const paidInvoices = await prisma.invoice.aggregate({
+      where: { status: 'paid' },
+      _sum: { amountKes: true }
+    })
+
+    const businesses = await prisma.business.findMany({
+      include: { 
+        subscription: { include: { plan: true } },
+        _count: { select: { users: true, repairs: true, customers: true } }
+      },
+      orderBy: { createdAt: 'desc' }
+    })
+
+    res.json({
+      stats: { 
+        totalBusinesses, 
+        totalRepairs, 
+        totalMerchantRevenue: revenue._sum.amount || 0, 
+        platformMRR,
+        totalInvoiced: paidInvoices._sum.amountKes || 0
+      },
+      planBreakdown,
+      businesses
+    })
+  } catch (error) { next(error) }
 })
 
-// --- Deep Dive into ANY Tenant ---
-router.get('/business/:id', async (req, res) => {
-  const businessId = req.params.id
-  
-  const business = await prisma.business.findUnique({
-    where: { id: businessId },
-    include: {
-      subscription: { include: { plan: true } },
-      users: { select: { id: true, name: true, email: true, role: true } },
-      _count: { select: { customers: true, repairs: true, parts: true } }
-    }
-  })
-  
-  // Get recent repairs for this business
-  const recentRepairs = await prisma.repairTicket.findMany({
-    where: { businessId },
-    take: 10,
-    orderBy: { createdAt: 'desc' },
-    include: { customer: { select: { name: true } } }
-  })
-  
-  const revenue = await prisma.payment.aggregate({ 
-    where: { businessId },
-    _sum: { amount: true } 
-  })
-
-  res.json({ business, recentRepairs, tenantRevenue: revenue._sum.amount || 0 })
+// 4. Deep Dive: Get Single Business + Billing History
+router.get('/business/:id', requireSystemAdmin, async (req, res, next) => {
+  try {
+    const business = await prisma.business.findUnique({
+      where: { id: req.params.id },
+      include: {
+        subscription: { include: { plan: true } },
+        users: { select: { id: true, name: true, email: true, role: true } },
+        invoices: { orderBy: { createdAt: 'desc' }, take: 10 }
+      }
+    })
+    res.json(business)
+  } catch (error) { next(error) }
 })
 
-// --- Manage Subscriptions ---
-router.post('/business/:id/change-plan', async (req, res) => {
-  const { planCode } = req.body
-  const plan = await prisma.plan.findUnique({ where: { code: planCode } })
-  
-  await prisma.subscription.update({
-    where: { businessId: req.params.id },
-    data: { 
-      planId: plan.id,
-      status: 'ACTIVE',
-      currentPeriodEnd: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) // +30 days
-    }
-  })
-  res.json({ success: true })
+// 5. Toggle Business Active/Suspended
+router.patch('/business/:id/toggle', requireSystemAdmin, async (req, res, next) => {
+  try {
+    const business = await prisma.business.findUnique({ where: { id: req.params.id } })
+    const isCurrentlySuspended = business.status === 'SUSPENDED'
+    
+    const newStatus = isCurrentlySuspended ? 'ACTIVE' : 'SUSPENDED'
+
+    await prisma.business.update({
+      where: { id: req.params.id },
+      data: { status: newStatus }
+    })
+
+    await prisma.subscription.update({
+      where: { businessId: req.params.id },
+      data: { status: newStatus }
+    })
+
+    res.json({ success: true, status: newStatus })
+  } catch (error) { next(error) }
 })
 
-// --- Lock/Unlock ---
-router.patch('/business/:id/status', async (req, res) => {
-  await prisma.business.update({
-    where: { id: req.params.id },
-    data: { status: req.body.status }
-  })
-  res.json({ success: true })
+// 6. Force Activate / Grant Free Time
+router.post('/business/:id/activate', requireSystemAdmin, async (req, res, next) => {
+  try {
+    const { planCode, days } = req.body
+    const plan = await prisma.plan.findUnique({ where: { code: planCode } })
+    
+    const newPeriodEnd = new Date()
+    newPeriodEnd.setDate(newPeriodEnd.getDate() + (days || 30))
+
+    await prisma.subscription.update({
+      where: { businessId: req.params.id },
+      data: { 
+        planId: plan.id, 
+        status: 'ACTIVE',
+        currentPeriodEnd: newPeriodEnd
+      }
+    })
+    
+    await prisma.business.update({
+      where: { id: req.params.id },
+      data: { status: 'ACTIVE' }
+    })
+
+    res.json({ success: true })
+  } catch (error) { next(error) }
 })
 
 export default router

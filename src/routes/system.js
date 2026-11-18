@@ -125,7 +125,7 @@ router.patch('/business/:id/toggle', async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
-// 5. Force Activate Subscription
+// 5. Force Activate Subscription--
 router.post('/business/:id/activate', async (req, res, next) => {
   try {
     const { planCode, days } = req.body

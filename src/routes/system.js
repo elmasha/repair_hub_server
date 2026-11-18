@@ -1,40 +1,50 @@
 import { Router } from 'express'
 import { prisma } from '../lib/prisma.js'
-import jwt from 'jsonwebtoken'
+import { verifyPassword, signAccessToken } from '../lib/auth.js' // Use your existing auth functions
+import { requireAuth, requireRole } from '../middleware/auth.js'
 
 const router = Router()
 
-// 1. Master Login
-router.post('/login', async (req, res) => {
-  const { email, password } = req.body
-  if (email !== process.env.MASTER_EMAIL || password !== process.env.MASTER_PASSWORD) {
-    return res.status(401).json({ error: 'Invalid master credentials' })
+// 1. System Admin Login
+router.post('/login', async (req, res, next) => {
+  try {
+    const { email, password } = req.body
+    
+    const user = await prisma.user.findUnique({ where: { email } })
+    
+    // Must exist, must be SUPER_ADMIN, and password must match
+    if (!user || user.role !== 'SUPER_ADMIN' || !(await verifyPassword(password, user.passwordHash))) {
+      return res.status(401).json({ error: 'Invalid admin credentials' })
+    }
+
+    // Generate standard access token
+    const accessToken = signAccessToken({ 
+      sub: user.id, 
+      businessId: user.businessId, 
+      branchId: user.branchId, 
+      role: user.role 
+    })
+    
+    res.json({ token: accessToken })
+  } catch (error) {
+    next(error)
   }
-  const token = jwt.sign({ type: 'SYSTEM_ADMIN' }, process.env.JWT_ACCESS_SECRET, { expiresIn: '1d' })
-  res.json({ token })
 })
 
-// 2. Middleware
-const requireSystemAdmin = (req, res, next) => {
-  const token = req.headers.authorization?.split(' ')[1]
-  if (!token) return res.status(401).json({ error: 'Unauthorized' })
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET)
-    if (decoded.type !== 'SYSTEM_ADMIN') throw new Error('Not admin')
-    next()
-  } catch (e) { res.status(401).json({ error: 'Invalid admin token' }) }
-}
+// ---------------------------------------------------------
+// All routes below are protected by requireAuth + requireRole
+// ---------------------------------------------------------
+router.use(requireAuth)
+router.use(requireRole('SUPER_ADMIN'))
 
-// 3. Get Platform Metrics & All Businesses
-router.get('/metrics', requireSystemAdmin, async (req, res, next) => {
+// 2. Get Platform Metrics
+router.get('/metrics', async (req, res, next) => {
   try {
     const totalBusinesses = await prisma.business.count()
     const totalRepairs = await prisma.repairTicket.count()
     
-    // What the merchants made
     const revenue = await prisma.payment.aggregate({ _sum: { amount: true } })
     
-    // What YOU make (SaaS MRR)
     const activeSubs = await prisma.subscription.findMany({
       where: { status: 'ACTIVE' },
       include: { plan: true }
@@ -53,7 +63,6 @@ router.get('/metrics', requireSystemAdmin, async (req, res, next) => {
       planBreakdown[sub.plan.name].revenue += price
     })
 
-    // Actual money collected via Invoices
     const paidInvoices = await prisma.invoice.aggregate({
       where: { status: 'paid' },
       _sum: { amountKes: true }
@@ -81,8 +90,8 @@ router.get('/metrics', requireSystemAdmin, async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
-// 4. Deep Dive: Get Single Business + Billing History
-router.get('/business/:id', requireSystemAdmin, async (req, res, next) => {
+// 3. Deep Dive into a Business
+router.get('/business/:id', async (req, res, next) => {
   try {
     const business = await prisma.business.findUnique({
       where: { id: req.params.id },
@@ -96,19 +105,17 @@ router.get('/business/:id', requireSystemAdmin, async (req, res, next) => {
   } catch (error) { next(error) }
 })
 
-// 5. Toggle Business Active/Suspended
-router.patch('/business/:id/toggle', requireSystemAdmin, async (req, res, next) => {
+// 4. Toggle Business Status
+router.patch('/business/:id/toggle', async (req, res, next) => {
   try {
     const business = await prisma.business.findUnique({ where: { id: req.params.id } })
     const isCurrentlySuspended = business.status === 'SUSPENDED'
-    
     const newStatus = isCurrentlySuspended ? 'ACTIVE' : 'SUSPENDED'
 
     await prisma.business.update({
       where: { id: req.params.id },
       data: { status: newStatus }
     })
-
     await prisma.subscription.update({
       where: { businessId: req.params.id },
       data: { status: newStatus }
@@ -118,8 +125,8 @@ router.patch('/business/:id/toggle', requireSystemAdmin, async (req, res, next) 
   } catch (error) { next(error) }
 })
 
-// 6. Force Activate / Grant Free Time
-router.post('/business/:id/activate', requireSystemAdmin, async (req, res, next) => {
+// 5. Force Activate Subscription
+router.post('/business/:id/activate', async (req, res, next) => {
   try {
     const { planCode, days } = req.body
     const plan = await prisma.plan.findUnique({ where: { code: planCode } })
@@ -129,13 +136,8 @@ router.post('/business/:id/activate', requireSystemAdmin, async (req, res, next)
 
     await prisma.subscription.update({
       where: { businessId: req.params.id },
-      data: { 
-        planId: plan.id, 
-        status: 'ACTIVE',
-        currentPeriodEnd: newPeriodEnd
-      }
+      data: { planId: plan.id, status: 'ACTIVE', currentPeriodEnd: newPeriodEnd }
     })
-    
     await prisma.business.update({
       where: { id: req.params.id },
       data: { status: 'ACTIVE' }

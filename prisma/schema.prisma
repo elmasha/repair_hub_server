@@ -9,6 +9,7 @@ datasource db {
 
 // ─── ENUMS ───────────────────────────────────────────
 enum UserRole {
+  SUPER_ADMIN // <-- Add this line
   OWNER
   ADMIN
   MANAGER

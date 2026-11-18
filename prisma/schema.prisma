@@ -17,6 +17,8 @@ enum UserRole {
   CASHIER
 }
 
+
+
 enum RepairStatus {
   PENDING
   DIAGNOSING
@@ -120,6 +122,21 @@ model User {
 
   @@index([businessId])
   @@index([branchId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?  // null for failed logins (no actor yet)
+  action     String   // e.g. "IMPERSONATE", "BUSINESS_SUSPENDED"
+  targetType String   // e.g. "Business", "Invoice", "Plan"
+  targetId   String?
+  metadata   Json?
+  ip         String?
+  createdAt  DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+  @@index([targetType, targetId])
 }
 
 model RefreshToken {

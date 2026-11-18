@@ -4,47 +4,74 @@ import helmet from 'helmet'
 import routes from './routes/index.js'
 import { notFound, errorHandler } from './middleware/error.js'
 
+// Optional: If you implement these later, uncomment them
+// import requestId from './middleware/requestId.js'
+// import requestLogger from './middleware/logger.js'
+// import { globalLimiter } from './middleware/rateLimit.js'
+
 export function createApp() {
   const app = express()
 
-  // 1. Tell Express to trust Railway's reverse proxy (fixes IP addresses for rate limiting)
+  // 1. Trust Railway's proxy & disable x-powered-by
   app.set('trust proxy', 1)
   app.disable('x-powered-by')
 
-  // 2. Standard security headers
+  // 2. Security & Middlewares
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }))
-
-  // 3. The CORS Master List
-  // You can either hardcode the list (like the example) OR use the env variable we set up earlier.
-  // Here is the hybrid approach (uses env var if it exists, otherwise falls back to this list):
-  const allowedOrigins = process.env.CORS_ORIGIN 
-    ? process.env.CORS_ORIGIN.split(',') 
-    : [
-        'https://repairhubweb.netlify.app',
-        'http://localhost:3000',
-        'http://localhost:3002' // Added this in case your admin panel runs on 3002cc
-      ]
-
+  
+  // 3. The exact CORS setup from your example
   app.use(cors({
-    origin: allowedOrigins,
+    origin: [
+      'https://repairhubweb.netlify.app',   // Your main Netlify frontend
+      'https://admin-repairhub.netlify.app', // (Optional) Your future Admin Netlify site
+      'http://localhost:3000',
+      'http://localhost:4000'               // In case you run admin locally
+    ],
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id']
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], // Added PATCH for your repairs
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
+    exposedHeaders: ['X-Request-Id']
   }))
 
-  // 4. Body parsers
-  app.use(express.json({ limit: '1mb' }))
+  // 4. Strict body limits (matches your example)
+  app.use(express.json({ limit: '256kb' }))
   app.use(express.urlencoded({ extended: false, limit: '64kb' }))
 
-  // 5. Health check (Railway needs this at a predictable path)
-  app.get('/api/health', (_req, res) =>
-    res.json({ status: 'ok', db: 'mysql', time: new Date().toISOString() })
-  )
+  // app.use(requestId)
+  // app.use(requestLogger)
 
-  // 6. Mount routes
+  // 5. Root — friendly info page
+  app.get('/', (_req, res) => {
+    res.json({
+      service: 'RepairHub API',
+      version: '1.0.0',
+      env: process.env.NODE_ENV || 'development',
+      status: 'running',
+      health: '/api/health',
+      api: '/api',
+      endpoints: {
+        auth:     '/api/auth',
+        customers:'/api/customers',
+        repairs:  '/api/repairs',
+        inventory:'/api/parts',
+        sales:    '/api/sales',
+        system:   '/api/system' // Your Super Admin route
+      }
+    })
+  })
+
+  // 6. Health probe — required by Railway (placed at /api/health)
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', db: 'mysql', ts: new Date().toISOString() })
+  })
+
+  // 7. Rate Limiting (Uncomment once you create the file)
+  // app.use('/api', globalLimiter)
+
+  // 8. Mount all routes
   app.use('/api', routes)
 
-  // 7. Error handling
+  // 9. Error Handling
   app.use(notFound)
   app.use(errorHandler)
 

@@ -17,7 +17,7 @@ const customerCreateSchema = z.object({
 
 const customerUpdateSchema = customerCreateSchema.partial()
 
-// ── GET /api/customers?q=&page=&pageSize=
+// ── GET /api/customers?q=&page=&pageSize=///
 export const getCustomers = async (req, res, next) => {
   try {
     const { businessId } = req.user

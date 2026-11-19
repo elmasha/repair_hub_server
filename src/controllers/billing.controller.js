@@ -92,7 +92,6 @@ export const initiateIntaSendPayment = async (req, res, next) => {
       }
     })
 
-    // Keep the hyphen so it matches the DB exactly
     const apiRef = `${invoiceNumber}_${plan.code}`
 
     const response = await fetch('https://api.intasend.com/api/v1/payment/mpesa-stk-push/', {
@@ -134,24 +133,19 @@ export const intasendWebhook = async (req, res, next) => {
   try {
     const event = req.body
 
-    // 1. Verify Challenge
     if (event.challenge !== process.env.INTASEND_WEBHOOK_CHALLENGE) {
       console.log('❌ Challenge Mismatch. Received:', event.challenge)
       return res.status(401).send('Invalid challenge')
     }
 
-    // 2. Only process COMPLETE events
     if (event.topic === 'collection_event' && event.state === 'COMPLETE') {
       const apiRef = event.api_ref 
       const intasendInvoiceId = event.invoice_id
-      
-      // Initial receipt from webhook payload
       const mpesaReceipt = event.provider_ref || event.mpesa_reference || event.invoice_id
 
       let planCode = ''
       let invoiceNumber = ''
 
-      // Safe parsing
       if (apiRef) {
         if (apiRef.includes('_')) {
           const parts = apiRef.split('_')
@@ -164,7 +158,6 @@ export const intasendWebhook = async (req, res, next) => {
 
       console.log(`[WEBHOOK] Processing COMPLETE payment for: ${invoiceNumber || intasendInvoiceId}`)
 
-      // 3. Find the invoice
       const invoice = await prisma.invoice.findFirst({
         where: { 
           OR: [
@@ -184,7 +177,6 @@ export const intasendWebhook = async (req, res, next) => {
         return res.status(200).send('OK') 
       }
 
-      // 4. Find the Plan (Fallback to current plan if planCode is missing)
       const plan = planCode 
         ? await prisma.plan.findUnique({ where: { code: planCode } })
         : await prisma.subscription.findUnique({ where: { businessId: invoice.businessId }, include: { plan: true } }).then(s => s?.plan)
@@ -194,11 +186,9 @@ export const intasendWebhook = async (req, res, next) => {
         return res.status(200).send('OK')
       }
 
-      // 5. Update Database via Transaction
       try {
         await prisma.$transaction(async (tx) => {
           
-          // A. Mark Invoice as PAID
           await tx.invoice.update({
             where: { id: invoice.id },
             data: { 
@@ -208,7 +198,6 @@ export const intasendWebhook = async (req, res, next) => {
             }
           })
 
-          // B. Create Payment History
           await tx.subscriptionPayment.create({
             data: {
               businessId: invoice.businessId,
@@ -221,7 +210,6 @@ export const intasendWebhook = async (req, res, next) => {
             }
           })
 
-          // C. Extend Subscription
           const sub = await tx.subscription.findUnique({
             where: { businessId: invoice.businessId }
           })
@@ -249,7 +237,6 @@ export const intasendWebhook = async (req, res, next) => {
             }
           })
 
-          // D. Activate Business
           await tx.business.update({
             where: { id: invoice.businessId },
             data: { status: 'ACTIVE' }
@@ -258,7 +245,6 @@ export const intasendWebhook = async (req, res, next) => {
           console.log(`[WEBHOOK] ✅ Transaction Complete! Receipt ${mpesaReceipt} saved.`)
         })
         
-        // 🔥 6. Now that the DB is updated, query IntaSend to confirm & log the official status
         try {
           const statusResponse = await fetch('https://api.intasend.com/api/v1/payment/status/', {
             method: 'POST',
@@ -280,7 +266,6 @@ export const intasendWebhook = async (req, res, next) => {
           console.warn(`[WEBHOOK WARNING] DB updated, but could not reach IntaSend API:`, err.message)
         }
 
-        // 🔥 7. Notify the browser
         const io = req.app.get('io')
         if (io) {
           io.to(`business_${invoice.businessId}`).emit('payment_success', {
@@ -310,7 +295,8 @@ export const getPaymentHistory = async (req, res, next) => {
       where: { businessId: req.user.businessId },
       include: { 
         invoice: {
-          select: { invoiceNumber: true, status: true }
+          // Include externalId so the frontend can query IntaSend later
+          select: { invoiceNumber: true, status: true, externalId: true }
         } 
       },
       orderBy: { createdAt: 'desc' }
@@ -321,7 +307,7 @@ export const getPaymentHistory = async (req, res, next) => {
   }
 }
 
-// 7. Query IntaSend Payment Status (Protected) - Fallback for frontend
+// 7. Query IntaSend Payment Status & Update DB if Paid (Protected)
 export const checkPaymentStatus = async (req, res, next) => {
   try {
     const { invoiceId } = req.params
@@ -330,6 +316,7 @@ export const checkPaymentStatus = async (req, res, next) => {
       return res.status(400).json({ error: 'Invoice ID is required' })
     }
 
+    // 1. Query IntaSend
     const response = await fetch('https://api.intasend.com/api/v1/payment/status/', {
       method: 'POST',
       headers: {
@@ -346,6 +333,92 @@ export const checkPaymentStatus = async (req, res, next) => {
         error: data.detail || 'Failed to query IntaSend status',
         details: data 
       })
+    }
+
+    // 2. If IntaSend says COMPLETE, force the database update (acts like a manual webhook)
+    if (data.invoice && data.invoice.state === 'COMPLETE') {
+      const invoice = await prisma.invoice.findFirst({
+        where: { 
+          OR: [
+            { externalId: invoiceId },
+            { invoiceNumber: data.invoice.api_ref ? data.invoice.api_ref.split('_')[0] : '' }
+          ]
+        }
+      })
+
+      if (invoice && invoice.status !== 'paid') {
+        console.log(`[MANUAL CHECK] Payment verified via API. Updating DB for Invoice: ${invoice.invoiceNumber}`)
+        
+        let planCode = data.invoice.api_ref ? data.invoice.api_ref.split('_')[1] : null;
+        const plan = planCode 
+          ? await prisma.plan.findUnique({ where: { code: planCode } })
+          : await prisma.subscription.findUnique({ where: { businessId: invoice.businessId }, include: { plan: true } }).then(s => s?.plan)
+
+        if (plan) {
+          const mpesaReceipt = data.invoice.provider_ref || data.invoice.invoice_id
+
+          await prisma.$transaction(async (tx) => {
+            await tx.invoice.update({
+              where: { id: invoice.id },
+              data: { status: 'paid', paidAt: new Date(), reference: mpesaReceipt }
+            })
+
+            await tx.subscriptionPayment.upsert({
+              where: { invoiceId: invoice.id },
+              create: {
+                businessId: invoice.businessId,
+                invoiceId: invoice.id,
+                amount: invoice.amountKes,
+                method: 'MPESA',
+                reference: mpesaReceipt,
+                provider: 'INTASEND',
+                rawPayload: data
+              },
+              update: {} // Do nothing if it already exists
+            })
+
+            const sub = await tx.subscription.findUnique({
+              where: { businessId: invoice.businessId }
+            })
+
+            const baseDate = sub && sub.currentPeriodEnd && sub.currentPeriodEnd > new Date() 
+              ? new Date(sub.currentPeriodEnd) : new Date()
+            const newPeriodEnd = new Date(baseDate)
+            newPeriodEnd.setDate(newPeriodEnd.getDate() + 30)
+
+            await tx.subscription.upsert({
+              where: { businessId: invoice.businessId },
+              create: {
+                businessId: invoice.businessId,
+                planId: plan.id,
+                status: 'ACTIVE',
+                currentPeriodStart: new Date(),
+                currentPeriodEnd: newPeriodEnd
+              },
+              update: {
+                planId: plan.id,
+                status: 'ACTIVE',
+                currentPeriodEnd: newPeriodEnd
+              }
+            })
+
+            await tx.business.update({
+              where: { id: invoice.businessId },
+              data: { status: 'ACTIVE' }
+            })
+          })
+          
+          // Notify browser if connected
+          const io = req.app.get('io')
+          if (io) {
+            io.to(`business_${invoice.businessId}`).emit('payment_success', {
+              message: 'Payment successful! Your account has been upgraded.',
+              invoiceNumber: invoice.invoiceNumber,
+              receipt: mpesaReceipt
+            })
+          }
+        }
+      }
     }
 
     res.json(data)

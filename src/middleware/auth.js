@@ -1,5 +1,5 @@
 import { verifyAccessToken } from '../lib/auth.js'
-import { prisma } from '../lib/prisma.js' // <-- Added Prisma import
+import { prisma } from '../lib/prisma.js'
 
 export async function requireAuth(req, res, next) {
   const header = req.headers.authorization || ''
@@ -10,10 +10,9 @@ export async function requireAuth(req, res, next) {
   }
 
   try {
-    // Decodes the JWT and attaches it to req.user
     const decoded = verifyAccessToken(token) 
     
-    // If a SUPER_ADMIN is accessing shop routes (or no businessId is present), skip tenant checks
+    // If a SUPER_ADMIN is accessing shop routes (or no businessId is present)
     if (!decoded.businessId) {
       req.user = decoded
       return next()
@@ -56,4 +55,39 @@ export function requireRole(...roles) {
     }
     next()
   }
+}
+
+// NEW: Block access if they haven't paid
+export function requireActiveSubscription(req, res, next) {
+  // Super admins bypass subscription checks
+  if (req.user?.role === 'SUPER_ADMIN') {
+    return next()
+  }
+
+  const business = req.business
+  if (!business) {
+    return res.status(403).json({ error: 'Business context missing. Cannot verify subscription.' })
+  }
+
+  const sub = business.subscription
+
+  if (!sub) {
+    return res.status(403).json({ error: 'No active subscription found. Please contact support.' })
+  }
+
+  // Block if status is PAST_DUE, SUSPENDED, or CANCELLED
+  if (!['ACTIVE', 'TRIAL'].includes(sub.status)) {
+    return res.status(403).json({ 
+      error: `Your subscription is ${sub.status.toLowerCase()}. Please settle your billing to restore access.` 
+    })
+  }
+
+  // Block if the expiration date has passed
+  if (sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < new Date()) {
+    return res.status(403).json({ 
+      error: 'Your subscription has expired. Please renew to continue using RepairHub.' 
+    })
+  }
+
+  next()
 }

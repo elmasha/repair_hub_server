@@ -416,13 +416,13 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
 })
 
 // ---------------------------------------------------------------------------
-// 5b. List invoices
+// 5b. List invoices  (FIXED status enum to match billing.controller.js)
 // ---------------------------------------------------------------------------
 
 router.get('/invoices', async (req, res, next) => {
   try {
     const parsed = z.object({
-      status: z.enum(['draft', 'sent', 'paid', 'void']).optional(),
+      status: z.enum(['pending', 'paid', 'failed', 'draft', 'sent', 'void']).optional(),
       businessId: z.string().optional(),
       page: z.coerce.number().int().min(1).default(1),
       pageSize: z.coerce.number().int().min(1).max(100).default(20),
@@ -530,6 +530,150 @@ router.post('/invoice/:id/email', async (req, res, next) => {
 
     await audit(req, 'INVOICE_EMAILED', 'Invoice', invoice.id, { sentTo: ownerEmail })
     res.json({ success: true, message: 'Email sent' })
+  } catch (error) { next(error) }
+})
+
+// ---------------------------------------------------------------------------
+// 5e. List all subscription payments (admin reconciliation view)
+// ---------------------------------------------------------------------------
+// Returns one row per invoice, joined with business + plan, plus summary
+// totals (paid vs pending KES) for the dashboard header. This is the view
+// you match against your M-Pesa statement to catch manual codes that were
+// never verified.
+
+router.get('/payments', async (req, res, next) => {
+  try {
+    const parsed = z.object({
+      status: z.enum(['pending', 'paid', 'failed']).optional(),
+      businessId: z.string().optional(),
+      method: z.enum(['CASH', 'MPESA', 'CARD', 'BANK_TRANSFER', 'CREDIT']).optional(),
+      from: z.string().datetime().optional(),
+      to: z.string().datetime().optional(),
+      q: z.string().trim().optional(),          // search invoice # / M-Pesa ref
+      page: z.coerce.number().int().min(1).default(1),
+      pageSize: z.coerce.number().int().min(1).max(100).default(20),
+    }).safeParse(req.query)
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() })
+
+    const { status, businessId, method, from, to, q, page, pageSize } = parsed.data
+
+    const where = {}
+    if (status) where.status = status
+    if (businessId) where.businessId = businessId
+    if (method) where.method = method
+    if (from || to) {
+      where.createdAt = {}
+      if (from) where.createdAt.gte = new Date(from)
+      if (to) where.createdAt.lte = new Date(to)
+    }
+    if (q) {
+      where.OR = [
+        { invoiceNumber: { contains: q } },
+        { reference: { contains: q } },
+        { externalId: { contains: q } },
+      ]
+    }
+
+    const [items, total, paidAgg, pendingAgg] = await Promise.all([
+      prisma.invoice.findMany({
+        where,
+        include: {
+          business: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              status: true,
+              subscription: { include: { plan: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      prisma.invoice.count({ where }),
+      prisma.invoice.aggregate({
+        where: { ...where, status: 'paid' },
+        _sum: { amountKes: true },
+        _count: true,
+      }),
+      prisma.invoice.aggregate({
+        where: { ...where, status: 'pending' },
+        _sum: { amountKes: true },
+        _count: true,
+      }),
+    ])
+
+    // Flatten so the frontend table doesn't have to dig into business.subscription.plan
+    const rows = items.map((inv) => ({
+      id: inv.id,
+      invoiceNumber: inv.invoiceNumber,
+      businessId: inv.businessId,
+      businessName: inv.business?.name ?? '—',
+      businessStatus: inv.business?.status ?? '—',
+      planName: inv.business?.subscription?.plan?.name ?? '—',
+      planCode: inv.business?.subscription?.plan?.code ?? '—',
+      amountKes: inv.amountKes,
+      status: inv.status,
+      method: inv.method,
+      reference: inv.reference,          // M-Pesa receipt code for manual pay
+      externalId: inv.externalId,        // IntaSend invoice_id for automated
+      createdAt: inv.createdAt,
+      paidAt: inv.paidAt,
+    }))
+
+    res.json({
+      items: rows,
+      summary: {
+        paidCount: paidAgg._count,
+        paidTotal: paidAgg._sum.amountKes || 0,
+        pendingCount: pendingAgg._count,
+        pendingTotal: pendingAgg._sum.amountKes || 0,
+      },
+      pagination: {
+        page,
+        pageSize,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / pageSize)),
+      },
+    })
+  } catch (error) { next(error) }
+})
+
+// ---------------------------------------------------------------------------
+// 5f. Mark a stale pending invoice as failed
+// ---------------------------------------------------------------------------
+// Used to clear out pending invoices whose STK push timed out, or manual
+// codes the admin verified against the M-Pesa statement and found absent.
+// Does NOT touch the subscription.
+
+router.patch('/invoice/:id/fail', async (req, res, next) => {
+  try {
+    const parsed = z.object({
+      reason: z.string().trim().min(2).max(200).optional(),
+    }).safeParse(req.body)
+    if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() })
+
+    const invoice = await prisma.invoice.findUnique({ where: { id: req.params.id } })
+    if (!invoice) return res.status(404).json({ error: 'Invoice not found' })
+    if (invoice.status === 'paid') {
+      return res.status(409).json({ error: 'Cannot fail an invoice that is already paid' })
+    }
+    if (invoice.status === 'failed') {
+      return res.status(409).json({ error: 'Invoice is already marked failed' })
+    }
+
+    await prisma.invoice.update({
+      where: { id: req.params.id },
+      data: { status: 'failed' },
+    })
+
+    await audit(req, 'INVOICE_MARKED_FAILED', 'Invoice', req.params.id, {
+      reason: parsed.data.reason || 'unspecified',
+    })
+
+    res.json({ success: true })
   } catch (error) { next(error) }
 })
 

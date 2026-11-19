@@ -9,15 +9,13 @@ datasource db {
 
 // ─── ENUMS ───────────────────────────────────────────
 enum UserRole {
-  SUPER_ADMIN // <-- Add this line
+  SUPER_ADMIN
   OWNER
   ADMIN
   MANAGER
   TECHNICIAN
   CASHIER
 }
-
-
 
 enum RepairStatus {
   PENDING
@@ -130,7 +128,7 @@ model Brand {
   createdAt DateTime @default(now())
   
   models    DeviceModel[]
-  parts     Part[]
+  parts     Part[]   @relation("BrandParts")
 }
 
 model DeviceModel {
@@ -139,7 +137,7 @@ model DeviceModel {
   brandId   String
   brand     Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
   
-  parts     Part[]
+  parts     Part[]   @relation("DeviceModelParts")
 
   @@unique([brandId, name]) // Prevent duplicate models for the same brand
 }
@@ -250,7 +248,7 @@ model Customer {
   @@index([businessId, deletedAt])
 }
 
-// ─── INVENTORY ───────────────────────────────────────
+// ─── INVENTORY (MERGED) ──────────────────────────────
 model Part {
   id         String       @id @default(cuid())
   businessId String
@@ -262,6 +260,12 @@ model Part {
   sellPrice  Float        @default(0)
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
+
+  // New Brand/Model relations
+  brandId    String?
+  brand      Brand?        @relation("BrandParts", fields: [brandId], references: [id])
+  modelId    String?
+  deviceModel DeviceModel? @relation("DeviceModelParts", fields: [modelId], references: [id])
 
   business   Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
   repairs    RepairPart[]

@@ -62,21 +62,32 @@ export function requireActiveSubscription(req, res, next) {
     return next()
   }
 
-  const sub = req.business?.subscription
   const bizStatus = (req.business?.status || '').toUpperCase()
+  const sub = req.business?.subscription
 
-  // 1. If there is no subscription row at all, block them entirely (unless explicitly active)
+  // 1. Hard lock: If the Business itself is suspended/cancelled, block them.
+  if (['SUSPENDED', 'CANCELLED'].includes(bizStatus)) {
+    return res.status(403).json({
+      error: `Your business account is ${bizStatus.toLowerCase()}. Please contact support.`,
+      code: 'BUSINESS_SUSPENDED'
+    })
+  }
+
+  // 2. No subscription row? Trust the Business status.
   if (!sub) {
-    if (bizStatus === 'ACTIVE') return next()
+    if (['TRIAL', 'ACTIVE'].includes(bizStatus)) {
+      return next()
+    }
     return res.status(403).json({
       error: 'No active subscription. Please complete billing to continue.',
       code: 'NO_SUBSCRIPTION'
     })
   }
 
-  const subStatus = sub.status.toUpperCase()
+  const subStatus = (sub.status || '').toUpperCase()
+  const now = new Date()
 
-  // 2. Explicitly block Suspended, Cancelled, or Past Due
+  // 3. Subscription Status Checks
   if (['SUSPENDED', 'CANCELLED', 'PAST_DUE'].includes(subStatus)) {
     return res.status(403).json({
       error: `Your subscription is ${subStatus.toLowerCase()}. Please settle your billing to restore access.`,
@@ -84,33 +95,22 @@ export function requireActiveSubscription(req, res, next) {
     })
   }
 
-  // 3. The Trial Lockout Logic
-  if (subStatus === 'TRIAL') {
-    // If they are on trial but the trial end date has passed (or is missing), BLOCK THEM.
-    if (!sub.trialEndsAt || new Date(sub.trialEndsAt) < new Date()) {
-      return res.status(403).json({
-        error: 'Your free trial has expired. Please upgrade to continue.',
-        code: 'TRIAL_EXPIRED'
-      })
-    }
-    // If they are within the trial period, let them through
-    return next()
+  // 4. Trial Expiry Check
+  if (subStatus === 'TRIAL' && (!sub.trialEndsAt || new Date(sub.trialEndsAt) < now)) {
+    return res.status(403).json({
+      error: 'Your free trial has expired. Please upgrade to continue.',
+      code: 'TRIAL_EXPIRED'
+    })
   }
 
-  // 4. Active Subscription Check
-  if (subStatus === 'ACTIVE') {
-    if (sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < new Date()) {
-      return res.status(403).json({
-        error: 'Your subscription has expired. Please renew to continue.',
-        code: 'SUBSCRIPTION_EXPIRED'
-      })
-    }
-    return next()
+  // 5. Active Period Expiry Check
+  if (subStatus === 'ACTIVE' && sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < now) {
+    return res.status(403).json({
+      error: 'Your subscription has expired. Please renew to continue.',
+      code: 'SUBSCRIPTION_EXPIRED'
+    })
   }
 
-  // Fallback block for any unknown status
-  return res.status(403).json({
-    error: 'Your account is currently restricted. Please check your billing.',
-    code: 'SUBSCRIPTION_INACTIVE'
-  })
+  // All clear
+  next()
 }

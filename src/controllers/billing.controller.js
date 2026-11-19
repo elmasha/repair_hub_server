@@ -288,25 +288,33 @@ export const intasendWebhook = async (req, res, next) => {
   }
 }
 
-// 6. Get Subscription Payment History (Protected)
+// 6. Get Payment History from Invoices (Protected)
 export const getPaymentHistory = async (req, res, next) => {
   try {
-    const payments = await prisma.subscriptionPayment.findMany({
+    // Query Invoices instead of SubscriptionPayment
+    const invoices = await prisma.invoice.findMany({
       where: { businessId: req.user.businessId },
-      include: { 
-        invoice: {
-          // Include externalId so the frontend can query IntaSend later
-          select: { invoiceNumber: true, status: true, externalId: true }
-        } 
-      },
       orderBy: { createdAt: 'desc' }
     })
-    res.json(payments)
+    
+    // Map the Invoice data to match what the frontend expects
+    const formatted = invoices.map(inv => ({
+      id: inv.id,
+      amount: inv.amountKes,
+      reference: inv.reference,
+      createdAt: inv.createdAt,
+      invoice: {
+        invoiceNumber: inv.invoiceNumber,
+        status: inv.status,
+        externalId: inv.externalId
+      }
+    }))
+    
+    res.json(formatted)
   } catch (error) {
     next(error)
   }
 }
-
 // 7. Query IntaSend Payment Status & Update DB if Paid (Protected)
 export const checkPaymentStatus = async (req, res, next) => {
   try {

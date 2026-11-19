@@ -59,33 +59,26 @@ export function requireRole(...roles) {
 
 // NEW: Block access if they haven't paid
 export function requireActiveSubscription(req, res, next) {
-  // Super admins bypass subscription checks
-  if (req.user?.role === 'SUPER_ADMIN') {
-    return next()
-  }
+  if (req.user?.role === 'SUPER_ADMIN') return next()
 
-  const business = req.business
-  if (!business) {
-    return res.status(403).json({ error: 'Business context missing. Cannot verify subscription.' })
-  }
-
-  const sub = business.subscription
+  const sub = req.business?.subscription
 
   if (!sub) {
-    return res.status(403).json({ error: 'No active subscription found. Please contact support.' })
+    return res.status(403).json({ 
+      error: 'No active subscription found. Please contact support.' 
+    })
   }
 
-  // Block if status is PAST_DUE, SUSPENDED, or CANCELLED
   if (!['ACTIVE', 'TRIAL'].includes(sub.status)) {
+    // CRITICAL: The word "suspended" or "billing" must be in this string
     return res.status(403).json({ 
       error: `Your subscription is ${sub.status.toLowerCase()}. Please settle your billing to restore access.` 
     })
   }
 
-  // Block if the expiration date has passed
   if (sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < new Date()) {
     return res.status(403).json({ 
-      error: 'Your subscription has expired. Please renew to continue using RepairHub.' 
+      error: 'Your subscription has expired. Please renew to continue.' 
     })
   }
 

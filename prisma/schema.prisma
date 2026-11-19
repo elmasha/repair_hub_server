@@ -124,6 +124,26 @@ model User {
   @@index([branchId])
 }
 
+model Brand {
+  id        String   @id @default(cuid())
+  name      String   @unique // e.g., "Apple", "Samsung", "Tecno"
+  createdAt DateTime @default(now())
+  
+  models    DeviceModel[]
+  parts     Part[]
+}
+
+model DeviceModel {
+  id        String   @id @default(cuid())
+  name      String   // e.g., "iPhone 13 Pro", "Galaxy S21"
+  brandId   String
+  brand     Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
+  
+  parts     Part[]
+
+  @@unique([brandId, name]) // Prevent duplicate models for the same brand
+}
+
 model AuditLog {
   id         String   @id @default(cuid())
   actorId    String?  // null for failed logins (no actor yet)

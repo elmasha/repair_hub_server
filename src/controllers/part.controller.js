@@ -8,6 +8,8 @@ const partCreateSchema = z.object({
   name: z.string().trim().min(2, 'Name must be at least 2 characters'),
   sku: z.string().trim().optional().nullable().transform((v) => v || null),
   category: z.enum(PART_CATEGORIES).default('SPARE_PART'),
+  brandId: z.string().optional().nullable(), // <-- ADDED
+  modelId: z.string().optional().nullable(), // <-- ADDED
   quantity: z.number().int().nonnegative().default(0),
   costPrice: z.number().nonnegative().default(0),
   sellPrice: z.number().nonnegative().default(0),
@@ -40,6 +42,10 @@ export const getParts = async (req, res, next) => {
     const [items, total] = await Promise.all([
       prisma.part.findMany({
         where,
+        include: {
+          brand: true,
+          deviceModel: true,
+        },
         orderBy: { name: 'asc' },
         skip: (page - 1) * pageSize,
         take: pageSize,
@@ -56,6 +62,10 @@ export const getPart = async (req, res, next) => {
   try {
     const part = await prisma.part.findFirst({
       where: { id: req.params.id, businessId: req.user.businessId },
+      include: {
+        brand: true,
+        deviceModel: true,
+      },
     })
     if (!part) return res.status(404).json({ error: 'Part not found' })
     res.json(part)
@@ -71,6 +81,7 @@ export const createPart = async (req, res, next) => {
 
     const part = await prisma.part.create({
       data: { ...parsed.data, businessId: req.user.businessId },
+      include: { brand: true, deviceModel: true },
     })
     res.status(201).json(part)
   } catch (e) {
@@ -97,6 +108,7 @@ export const updatePart = async (req, res, next) => {
     const updated = await prisma.part.update({
       where: { id: existing.id },
       data: parsed.data,
+      include: { brand: true, deviceModel: true },
     })
     res.json(updated)
   } catch (e) {

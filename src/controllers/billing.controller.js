@@ -135,7 +135,6 @@ export const intasendWebhook = async (req, res, next) => {
     const event = req.body
 
     if (event.challenge !== process.env.INTASEND_WEBHOOK_CHALLENGE) {
-      console.log('❌ Challenge Mismatch. Received:', event.challenge, 'Expected:', process.env.INTASEND_WEBHOOK_CHALLENGE)
       return res.status(401).send('Invalid challenge')
     }
 
@@ -152,6 +151,8 @@ export const intasendWebhook = async (req, res, next) => {
          planCode = parts[1]
       }
 
+      console.log(`[WEBHOOK] Processing: ${invoiceNumber}, Plan: ${planCode}`)
+
       const invoice = await prisma.invoice.findFirst({
         where: { 
           OR: [
@@ -162,73 +163,79 @@ export const intasendWebhook = async (req, res, next) => {
       })
 
       if (!invoice) {
-        console.error('Webhook: Invoice not found for apiRef:', apiRef)
+        console.error(`[WEBHOOK] Invoice NOT FOUND in DB for:`, invoiceNumber)
         return res.status(200).send('OK') 
       }
 
       if (invoice.status === 'paid') {
+        console.log(`[WEBHOOK] Invoice ${invoice.invoiceNumber} is already paid.`)
         return res.status(200).send('OK') 
       }
 
       const plan = await prisma.plan.findUnique({ where: { code: planCode } })
       if (!plan) {
-        console.error('Webhook: Plan not found for code:', planCode)
+        console.error(`[WEBHOOK] Plan NOT FOUND for code:`, planCode)
         return res.status(200).send('OK')
       }
 
-      // Use a transaction so if one thing fails, NOTHING saves.
-      await prisma.$transaction(async (tx) => {
-        
-        // Step A: Mark Invoice as Paid
-        await tx.invoice.update({
-          where: { id: invoice.id },
-          data: { 
-            status: 'paid', 
-            paidAt: new Date(), 
-            reference: event.provider_ref || event.invoice_id 
-          }
-        })
+      try {
+        await prisma.$transaction(async (tx) => {
+          
+          console.log(`[WEBHOOK] Updating Invoice to PAID...`)
+          await tx.invoice.update({
+            where: { id: invoice.id },
+            data: { 
+              status: 'paid', 
+              paidAt: new Date(), 
+              reference: event.provider_ref || event.invoice_id 
+            }
+          })
 
-        // Step B: Create the Payment History Record (Including rawPayload)
-        await tx.subscriptionPayment.create({
-          data: {
-            businessId: invoice.businessId,
-            invoiceId: invoice.id,
-            amount: invoice.amountKes,
-            method: 'MPESA',
-            reference: event.provider_ref || event.invoice_id,
-            provider: 'INTASEND',
-            rawPayload: event // <-- Now this works because it's in schema.prisma
-          }
-        })
+          console.log(`[WEBHOOK] Creating SubscriptionPayment...`)
+          await tx.subscriptionPayment.create({
+            data: {
+              businessId: invoice.businessId,
+              invoiceId: invoice.id,
+              amount: invoice.amountKes,
+              method: 'MPESA',
+              reference: event.provider_ref || event.invoice_id,
+              provider: 'INTASEND',
+              rawPayload: event 
+            }
+          })
 
-        // Step C: Upgrade Subscription
-        const periodEnd = new Date()
-        periodEnd.setMonth(periodEnd.getMonth() + 1)
+          console.log(`[WEBHOOK] Updating Subscription...`)
+          const periodEnd = new Date()
+          periodEnd.setMonth(periodEnd.getMonth() + 1)
 
-        await tx.subscription.upsert({
-          where: { businessId: invoice.businessId },
-          create: {
-            businessId: invoice.businessId,
-            planId: plan.id,
-            status: 'ACTIVE',
-            currentPeriodStart: new Date(),
-            currentPeriodEnd: periodEnd
-          },
-          update: {
-            planId: plan.id,
-            status: 'ACTIVE',
-            currentPeriodStart: new Date(),
-            currentPeriodEnd: periodEnd
-          }
-        })
+          await tx.subscription.upsert({
+            where: { businessId: invoice.businessId },
+            create: {
+              businessId: invoice.businessId,
+              planId: plan.id,
+              status: 'ACTIVE',
+              currentPeriodStart: new Date(),
+              currentPeriodEnd: periodEnd
+            },
+            update: {
+              planId: plan.id,
+              status: 'ACTIVE',
+              currentPeriodStart: new Date(),
+              currentPeriodEnd: periodEnd
+            }
+          })
 
-        // Step D: Update Business status to ACTIVE
-        await tx.business.update({
-          where: { id: invoice.businessId },
-          data: { status: 'ACTIVE' }
+          console.log(`[WEBHOOK] Updating Business Status...`)
+          await tx.business.update({
+            where: { id: invoice.businessId },
+            data: { status: 'ACTIVE' }
+          })
+
+          console.log(`[WEBHOOK] ✅ Transaction Complete!`)
         })
-      })
+      } catch (txError) {
+        console.error(`[WEBHOOK TRANSACTION FAILED] ❌`, txError)
+      }
     }
 
     res.status(200).send('OK')

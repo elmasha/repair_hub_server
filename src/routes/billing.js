@@ -4,7 +4,8 @@ import {
   getSubscription, 
   submitManualPayment,
   initiateIntaSendPayment,
-  intasendWebhook 
+  intasendWebhook,
+  getPaymentHistory
 } from '../controllers/billing.controller.js'
 import { requireAuth } from '../middleware/auth.js'
 
@@ -20,6 +21,7 @@ router.post('/webhooks/intasend', intasendWebhook)
 router.use(requireAuth)
 
 router.get('/subscription', getSubscription)
+router.get('/history', getPaymentHistory) // <-- Added Payment History Route
 router.post('/manual-subscribe', submitManualPayment)
 
 // IntaSend Checkout initiation

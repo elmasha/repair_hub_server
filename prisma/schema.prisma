@@ -83,6 +83,7 @@ model Business {
   
   subscription  Subscription?
   invoices      Invoice[]
+  subscriptionPayments SubscriptionPayment[] // <-- Added relation
 }
 
 model Branch {
@@ -124,7 +125,7 @@ model User {
 
 model Brand {
   id        String   @id @default(cuid())
-  name      String   @unique // e.g., "Apple", "Samsung", "Tecno"
+  name      String   @unique 
   createdAt DateTime @default(now())
   
   models    DeviceModel[]
@@ -133,20 +134,20 @@ model Brand {
 
 model DeviceModel {
   id        String   @id @default(cuid())
-  name      String   // e.g., "iPhone 13 Pro", "Galaxy S21"
+  name      String   
   brandId   String
   brand     Brand    @relation(fields: [brandId], references: [id], onDelete: Cascade)
   
   parts     Part[]   @relation("DeviceModelParts")
 
-  @@unique([brandId, name]) // Prevent duplicate models for the same brand
+  @@unique([brandId, name]) 
 }
 
 model AuditLog {
   id         String   @id @default(cuid())
-  actorId    String?  // null for failed logins (no actor yet)
-  action     String   // e.g. "IMPERSONATE", "BUSINESS_SUSPENDED"
-  targetType String   // e.g. "Business", "Invoice", "Plan"
+  actorId    String?  
+  action     String   
+  targetType String   
   targetId   String?
   metadata   Json?
   ip         String?
@@ -174,14 +175,14 @@ model RefreshToken {
 // ─── BILLING & SUBSCRIPTIONS ─────────────────────────
 model Plan {
   id           String       @id @default(cuid())
-  code         String       @unique // "starter", "pro", "multi"
+  code         String       @unique 
   name         String
   priceKes     Float
   interval     PlanInterval @default(MONTHLY)
   maxBranches  Int          @default(1)
   maxUsers     Int          @default(3)
-  maxRepairs   Int?         // null = unlimited
-  features     Json?        // { "csvImport": true, "multiBranch": false }
+  maxRepairs   Int?         
+  features     Json?        
   isActive     Boolean      @default(true)
   createdAt    DateTime     @default(now())
 
@@ -212,9 +213,9 @@ model Invoice {
   id             String         @id @default(cuid())
   businessId     String
   invoiceNumber  String
-  externalId     String?        // <-- Added for IntaSend invoice_id tracking
+  externalId     String?        
   amountKes      Float
-  status         String         @default("pending") // pending | paid | failed
+  status         String         @default("pending") 
   paidAt         DateTime?
   dueAt          DateTime?
   method         PaymentMethod?
@@ -222,10 +223,29 @@ model Invoice {
   createdAt      DateTime       @default(now())
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  payment  SubscriptionPayment? // <-- Added relation
 
   @@unique([businessId, invoiceNumber])
   @@index([businessId])
   @@index([status])
+}
+
+// ─── NEW MODEL: SUBSCRIPTION PAYMENTS ────────────────
+model SubscriptionPayment {
+  id           String        @id @default(cuid())
+  businessId   String
+  invoiceId    String        @unique 
+  amount       Float
+  method       PaymentMethod @default(MPESA)
+  reference    String?       
+  provider     String        @default("INTASEND") 
+  createdAt    DateTime      @default(now())
+
+  business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoice      Invoice       @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([businessId])
+  @@index([createdAt])
 }
 
 // ─── CUSTOMERS ───────────────────────────────────────
@@ -262,7 +282,6 @@ model Part {
   createdAt  DateTime     @default(now())
   updatedAt  DateTime     @updatedAt
 
-  // New Brand/Model relations
   brandId    String?
   brand      Brand?        @relation("BrandParts", fields: [brandId], references: [id])
   modelId    String?

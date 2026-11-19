@@ -69,7 +69,7 @@ export const getRepair = async (req, res, next) => {
   } catch (e) { next(e) }
 }
 
-// ── POST /api/repairs
+// ── POST /api/repairs (ENFORCED LIMIT) ────────────────
 export const createRepair = async (req, res, next) => {
   try {
     const parsed = repairSchema.safeParse(req.body)
@@ -78,6 +78,29 @@ export const createRepair = async (req, res, next) => {
 
     const { businessId, branchId, sub: userId } = req.user
     const data = parsed.data
+
+    // --- PLAN LIMIT ENFORCEMENT ---
+    const maxRepairs = req.plan?.maxRepairs
+    if (maxRepairs !== null && maxRepairs !== undefined) {
+      const startOfMonth = new Date()
+      startOfMonth.setDate(1)
+      startOfMonth.setHours(0, 0, 0, 0)
+
+      const currentRepairs = await prisma.repairTicket.count({
+        where: { 
+          businessId,
+          createdAt: { gte: startOfMonth } 
+        }
+      })
+
+      if (currentRepairs >= maxRepairs) {
+        return res.status(403).json({ 
+          error: `Plan limit reached. Your current plan allows ${maxRepairs} repairs per month. Please upgrade to continue.`,
+          code: 'PLAN_LIMIT_REACHED'
+        })
+      }
+    }
+    // ------------------------------
 
     // verify customer belongs to this tenant
     const customer = await prisma.customer.findFirst({
@@ -136,14 +159,12 @@ export const updateRepairStatus = async (req, res, next) => {
     if (!parsed.success)
       return res.status(400).json({ error: parsed.error.flatten() })
 
-    // tenant check — never update({ where: { id } }) without businessId
     const existing = await prisma.repairTicket.findFirst({
       where: { id: req.params.id, businessId: req.user.businessId },
       select: { id: true, status: true },
     })
     if (!existing) return res.status(404).json({ error: 'Repair ticket not found' })
 
-    // status state machine — no backward moves, no moves out of terminal states
     const allowed = {
       PENDING:        ['DIAGNOSING', 'CANCELLED'],
       DIAGNOSING:     ['AWAITING_PARTS', 'IN_PROGRESS', 'CANCELLED'],
@@ -183,7 +204,6 @@ export const addPartToRepair = async (req, res, next) => {
     const { businessId } = req.user
     const repairTicketId = req.params.id
 
-    // verify repair ticket belongs to this tenant
     const repair = await prisma.repairTicket.findFirst({
       where: { id: repairTicketId, businessId },
       select: { id: true, status: true },
@@ -194,7 +214,6 @@ export const addPartToRepair = async (req, res, next) => {
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      // atomic decrement — fails if stock insufficient
       const dec = await tx.part.updateMany({
         where: { id: partId, businessId, quantity: { gte: quantity } },
         data: { quantity: { decrement: quantity } },
@@ -226,7 +245,7 @@ export const addPartToRepair = async (req, res, next) => {
   } catch (e) { next(e) }
 }
 
-// ── DELETE /api/repairs/:id/parts/:partRowId  (remove part, restore stock)
+// ── DELETE /api/repairs/:id/parts/:partRowId
 export const removePartFromRepair = async (req, res, next) => {
   try {
     const { businessId } = req.user

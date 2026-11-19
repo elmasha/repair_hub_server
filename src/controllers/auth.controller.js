@@ -19,7 +19,6 @@ export const register = async (req, res, next) => {
       throw new Error('Starter plan not found. Did you run the database seed?')
     }
 
-    // Safety net: If the slug sent by the frontend is already taken, append a random string
     let finalSlug = slug
     const existingSlug = await prisma.business.findUnique({ where: { slug: finalSlug } })
     if (existingSlug) {
@@ -29,7 +28,6 @@ export const register = async (req, res, next) => {
     const { business, branch, user } = await prisma.$transaction(async (tx) => {
       const trialEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // 7 days
       
-      // 1. Create Business WITH the subscription
       const business = await tx.business.create({ 
         data: { 
           name: businessName, 
@@ -49,12 +47,10 @@ export const register = async (req, res, next) => {
         include: { subscription: true }
       })
 
-      // 2. Create Main Branch
       const branch = await tx.branch.create({ 
         data: { businessId: business.id, name: 'Main Branch', code: 'MAIN', isMain: true } 
       })
 
-      // 3. Create Owner User
       const user = await tx.user.create({
         data: { 
           businessId: business.id, 
@@ -69,7 +65,6 @@ export const register = async (req, res, next) => {
       return { business, branch, user }
     })
 
-    // Generate Tokens
     const jti = crypto.randomBytes(32).toString('hex')
     const accessToken = signAccessToken({ 
       sub: user.id, businessId: business.id, branchId: branch.id, role: user.role 
@@ -115,7 +110,6 @@ export const login = async (req, res, next) => {
       return res.status(401).json({ error: 'Invalid email or password' })
     }
 
-    // Hard block for suspended/cancelled businesses
     if (['SUSPENDED', 'CANCELLED'].includes(user.business.status)) {
       return res.status(403).json({ 
         error: 'This account has been suspended. Please contact support.',
@@ -169,7 +163,7 @@ export const me = async (req, res, next) => {
         id: req.business.id,
         name: req.business.name,
         status: req.business.status,
-        slug: req.business.slug // Useful to have on the frontend
+        slug: req.business.slug
       },
       subscription: sub ? {
         id: sub.id,
@@ -183,7 +177,7 @@ export const me = async (req, res, next) => {
   }
 }
 
-// --- CREATE STAFF ---
+// --- CREATE STAFF (ENFORCED LIMIT) ---
 export const createStaff = async (req, res, next) => {
   try {
     const { name, email, password, role } = req.body
@@ -191,6 +185,22 @@ export const createStaff = async (req, res, next) => {
     if (req.user.role !== 'OWNER' && req.user.role !== 'ADMIN') {
       return res.status(403).json({ error: 'Only owners and admins can add staff.' })
     }
+
+    // --- PLAN LIMIT ENFORCEMENT ---
+    const maxUsers = req.plan?.maxUsers
+    if (maxUsers !== null && maxUsers !== undefined) {
+      const currentUsers = await prisma.user.count({
+        where: { businessId: req.user.businessId }
+      })
+      
+      if (currentUsers >= maxUsers) {
+        return res.status(403).json({ 
+          error: `Plan limit reached. Your current plan allows ${maxUsers} users. Please upgrade to add more staff.`,
+          code: 'PLAN_LIMIT_REACHED'
+        })
+      }
+    }
+    // ------------------------------
 
     const existing = await prisma.user.findUnique({ where: { email } })
     if (existing) return res.status(400).json({ error: 'Email is already in use.' })

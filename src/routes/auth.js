@@ -55,7 +55,7 @@ router.post('/refresh', async (req, res, next) => {
 
     if (!user || user.status !== 'active')
       return res.status(401).json({ error: 'User inactive' })
-    if (user.business.status === 'suspended')
+    if (user.business.status === 'SUSPENDED')
       return res.status(403).json({ error: 'Business is suspended' })
 
     const jti = crypto.randomBytes(32).toString('hex')
@@ -105,7 +105,7 @@ router.post('/logout', async (req, res, next) => {
   }
 })
 
-// ── Current user ────────────────────────────────────
+// ── Current user (FIXED to include subscription) ─────
 router.get('/me', requireAuth, async (req, res, next) => {
   try {
     const user = await prisma.user.findUnique({
@@ -115,15 +115,25 @@ router.get('/me', requireAuth, async (req, res, next) => {
         name: true,
         email: true,
         role: true,
-        status: true,
         businessId: true,
         branchId: true,
-        business: { select: { id: true, name: true, slug: true, status: true } },
-        branch: { select: { id: true, name: true, code: true } },
+        business: { 
+          select: { 
+            id: true, 
+            name: true, 
+            status: true,
+            subscription: { include: { plan: true } } 
+          } 
+        },
       },
     })
     if (!user) return res.status(404).json({ error: 'User not found' })
-    res.json(user)
+    
+    res.json({
+      user: { id: user.id, name: user.name, email: user.email, role: user.role },
+      business: user.business,
+      subscription: user.business.subscription // <-- Critical for the frontend lock
+    })
   } catch (e) {
     next(e)
   }

@@ -68,7 +68,9 @@ export const register = async (req, res, next) => {
     const accessToken = signAccessToken({ 
       sub: user.id, businessId: business.id, branchId: branch.id, role: user.role 
     })
-    const refreshToken = signRefreshToken({ sub: user.id, jti })
+    
+    // FIX: Pass jti into the payload
+    const refreshToken = signRefreshToken({ sub: user.id, jti, businessId: business.id })
 
     await prisma.refreshToken.create({
       data: { 
@@ -120,7 +122,9 @@ export const login = async (req, res, next) => {
     const accessToken = signAccessToken({ 
       sub: user.id, businessId: user.businessId, branchId: user.branchId, role: user.role 
     })
-    const refreshToken = signRefreshToken({ sub: user.id, jti })
+    
+    // FIX: Pass jti into the payload
+    const refreshToken = signRefreshToken({ sub: user.id, jti, businessId: user.businessId })
 
     await prisma.refreshToken.create({
       data: { 

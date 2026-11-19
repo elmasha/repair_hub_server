@@ -8,7 +8,7 @@ router.use(requireAuth)
 router.get('/', getSales)
 router.get('/:id', getSale)
 
-router.post('/', requireRole('OWNER', 'ADMIN', 'MANAGER', 'CASHIER'), createSale)
+router.post('/', createSale)
 router.post('/:id/refund', requireRole('OWNER', 'ADMIN', 'MANAGER'), refundSale)
 
 export default router

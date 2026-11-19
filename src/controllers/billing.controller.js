@@ -92,7 +92,7 @@ export const initiateIntaSendPayment = async (req, res, next) => {
       }
     })
 
-    // FIXED: Do not strip the hyphen. Keep it exactly as it is in the database.
+    // Keep the hyphen so it matches the DB exactly
     const apiRef = `${invoiceNumber}_${plan.code}`
 
     const response = await fetch('https://api.intasend.com/api/v1/payment/mpesa-stk-push/', {
@@ -134,7 +134,6 @@ export const intasendWebhook = async (req, res, next) => {
   try {
     const event = req.body
 
-    // Added console log to help debug if the challenge keeps failing
     if (event.challenge !== process.env.INTASEND_WEBHOOK_CHALLENGE) {
       console.log('❌ Challenge Mismatch. Received:', event.challenge, 'Expected:', process.env.INTASEND_WEBHOOK_CHALLENGE)
       return res.status(401).send('Invalid challenge')
@@ -147,7 +146,6 @@ export const intasendWebhook = async (req, res, next) => {
       let planCode = ''
       let invoiceNumber = ''
 
-      // Safe parsing of "INV-1795..._starter"
       if (apiRef && apiRef.includes('_')) {
          const parts = apiRef.split('_')
          invoiceNumber = parts[0]
@@ -172,34 +170,44 @@ export const intasendWebhook = async (req, res, next) => {
         return res.status(200).send('OK') 
       }
 
-      await prisma.invoice.update({
-        where: { id: invoice.id },
-        data: { 
-          status: 'paid', 
-          paidAt: new Date(), 
-          reference: event.provider_ref || event.invoice_id 
-        }
-      })
-
-      await prisma.subscriptionPayment.create({
-        data: {
-          businessId: invoice.businessId,
-          invoiceId: invoice.id,
-          amount: invoice.amountKes,
-          method: 'MPESA',
-          reference: event.provider_ref || event.invoice_id,
-          provider: 'INTASEND',
-          rawPayload: event
-        }
-      })
-
       const plan = await prisma.plan.findUnique({ where: { code: planCode } })
+      if (!plan) {
+        console.error('Webhook: Plan not found for code:', planCode)
+        return res.status(200).send('OK')
+      }
 
-      if (plan) {
+      // Use a transaction so if one thing fails, NOTHING saves. 
+      // This guarantees the Invoice, Payment, Subscription, and Business stay in sync.
+      await prisma.$transaction(async (tx) => {
+        
+        // Step A: Mark Invoice as Paid
+        await tx.invoice.update({
+          where: { id: invoice.id },
+          data: { 
+            status: 'paid', 
+            paidAt: new Date(), 
+            reference: event.provider_ref || event.invoice_id 
+          }
+        })
+
+        // Step B: Create the Payment History Record
+        await tx.subscriptionPayment.create({
+          data: {
+            businessId: invoice.businessId,
+            invoiceId: invoice.id,
+            amount: invoice.amountKes,
+            method: 'MPESA',
+            reference: event.provider_ref || event.invoice_id,
+            provider: 'INTASEND',
+            rawPayload: event
+          }
+        })
+
+        // Step C: Upgrade Subscription
         const periodEnd = new Date()
-        periodEnd.setMonth(periodEnd.getMonth() + 1) 
+        periodEnd.setMonth(periodEnd.getMonth() + 1)
 
-        await prisma.subscription.upsert({
+        await tx.subscription.upsert({
           where: { businessId: invoice.businessId },
           create: {
             businessId: invoice.businessId,
@@ -216,11 +224,12 @@ export const intasendWebhook = async (req, res, next) => {
           }
         })
 
-        await prisma.business.update({
+        // Step D: Update Business status to ACTIVE
+        await tx.business.update({
           where: { id: invoice.businessId },
           data: { status: 'ACTIVE' }
         })
-      }
+      })
     }
 
     res.status(200).send('OK')

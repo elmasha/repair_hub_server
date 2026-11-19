@@ -19,6 +19,13 @@ export const register = async (req, res, next) => {
       throw new Error('Starter plan not found. Did you run the database seed?')
     }
 
+    // Safety net: If the slug sent by the frontend is already taken, append a random string
+    let finalSlug = slug
+    const existingSlug = await prisma.business.findUnique({ where: { slug: finalSlug } })
+    if (existingSlug) {
+      finalSlug = `${slug}-${Math.floor(1000 + Math.random() * 9000)}`
+    }
+
     const { business, branch, user } = await prisma.$transaction(async (tx) => {
       const trialEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // 7 days
       
@@ -26,7 +33,7 @@ export const register = async (req, res, next) => {
       const business = await tx.business.create({ 
         data: { 
           name: businessName, 
-          slug, 
+          slug: finalSlug, 
           email,
           status: 'TRIAL',
           subscription: {
@@ -81,7 +88,8 @@ export const register = async (req, res, next) => {
       accessToken, 
       refreshToken, 
       user: { id: user.id, name: user.name, email: user.email, role: user.role },
-      business: { id: business.id, name: business.name, status: business.status },
+      business: { id: business.id, name: business.name, status: business.status, slug: business.slug },
+      branch: { id: branch.id, name: branch.name },
       subscription: business.subscription
     })
 
@@ -148,7 +156,6 @@ export const login = async (req, res, next) => {
 // --- ME (For Nuxt Server Init) ---
 export const me = async (req, res, next) => {
   try {
-    // req.user and req.business are populated by requireAuth
     const sub = req.business?.subscription
     
     res.json({
@@ -161,7 +168,8 @@ export const me = async (req, res, next) => {
       business: {
         id: req.business.id,
         name: req.business.name,
-        status: req.business.status
+        status: req.business.status,
+        slug: req.business.slug // Useful to have on the frontend
       },
       subscription: sub ? {
         id: sub.id,

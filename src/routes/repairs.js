@@ -10,7 +10,7 @@ router.use(requireAuth)
 
 router.get('/', getRepairs)
 router.get('/:id', getRepair)
-
+//-----
 router.post('/', requireRole('OWNER', 'ADMIN', 'MANAGER', 'CASHIER'), createRepair)
 router.patch('/:id/status', requireRole('OWNER', 'ADMIN', 'MANAGER', 'TECHNICIAN'), updateRepairStatus)
 

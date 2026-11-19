@@ -58,11 +58,15 @@ export const submitManualPayment = async (req, res, next) => {
   }
 }
 
-// 4. Initiate Automated IntaSend Checkout (Protected)
+// 4. Initiate Automated IntaSend STK Push (Protected)
 export const initiateIntaSendPayment = async (req, res, next) => {
   try {
-    const { planCode } = req.body
+    const { planCode, phoneNumber } = req.body // Make sure frontend sends phoneNumber
     const { businessId } = req.user 
+
+    if (!phoneNumber) {
+      return res.status(400).json({ error: 'Phone number is required for M-Pesa prompt.' })
+    }
 
     const plan = await prisma.plan.findUnique({ where: { code: planCode } })
     if (!plan) return res.status(404).json({ error: 'Plan not found' })
@@ -79,12 +83,11 @@ export const initiateIntaSendPayment = async (req, res, next) => {
       }
     })
 
-    // IntaSend requires api_ref to be alphanumeric. Remove dashes and underscores.
     const cleanInvoice = invoiceNumber.replace(/[^a-zA-Z0-9]/g, '')
-    const apiRef = `${cleanInvoice}_${plan.code}` // e.g., INV17123456789_starter
+    const apiRef = `${cleanInvoice}_${plan.code}`
 
-    // Call IntaSend API to create a checkout session
-    const response = await fetch('https://api.intasend.com/api/v1/checkout/', {
+    // Call IntaSend STK Push API
+    const response = await fetch('https://api.intasend.com/api/v1/payment/mpesa-stk-push/', {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${process.env.INTASEND_SECRET_KEY}`,
@@ -92,20 +95,18 @@ export const initiateIntaSendPayment = async (req, res, next) => {
       },
       body: JSON.stringify({
         amount: plan.priceKes,
-        email: req.user.email || 'billing@repairhub.com',
-        currency: 'KES',
-        api_ref: apiRef, // Pass plan code so webhook knows what they bought
-        comment: `Upgrade to ${plan.name}`,
-        redirect_url: `${process.env.FRONTEND_URL || 'https://repairhubweb.netlify.app'}/dashboard/billing?success=true`
+        phone_number: phoneNumber, // e.g., "254712345678"
+        api_ref: apiRef,
+        // No email or redirect_url needed for STK push
       })
     })
 
     const data = await response.json()
 
     if (!response.ok || data.errors) {
-      console.error("INTASEND API ERROR:", data) // Logs to Railway so you can see the issue
+      console.error("INTASEND STK ERROR:", data)
       return res.status(400).json({ 
-        error: data.detail || data.errors?.[0]?.message || 'Failed to create IntaSend session',
+        error: data.detail || data.errors?.[0]?.message || 'Failed to send M-Pesa prompt',
         details: data 
       })
     }
@@ -116,13 +117,12 @@ export const initiateIntaSendPayment = async (req, res, next) => {
       data: { externalId: data.invoice.invoice_id }
     })
 
-    // Send the checkout URL back to the frontend to redirect
-    res.json({ checkoutUrl: data.url })
+    // Return success - do NOT return a redirect URL
+    res.json({ success: true, message: 'M-Pesa prompt sent to your phone', invoiceId: data.invoice.invoice_id })
   } catch (error) {
     next(error)
   }
 }
-
 // 5. IntaSend Webhook Handler (Public - No Auth)
 export const intasendWebhook = async (req, res, next) => {
   try {

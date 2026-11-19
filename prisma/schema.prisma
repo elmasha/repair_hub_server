@@ -83,7 +83,7 @@ model Business {
   
   subscription  Subscription?
   invoices      Invoice[]
-  subscriptionPayments SubscriptionPayment[] // <-- Added relation
+  subscriptionPayments SubscriptionPayment[]
 }
 
 model Branch {
@@ -223,14 +223,13 @@ model Invoice {
   createdAt      DateTime       @default(now())
 
   business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  payment  SubscriptionPayment? // <-- Added relation
+  payment  SubscriptionPayment?
 
   @@unique([businessId, invoiceNumber])
   @@index([businessId])
   @@index([status])
 }
 
-// ─── NEW MODEL: SUBSCRIPTION PAYMENTS ────────────────
 model SubscriptionPayment {
   id           String        @id @default(cuid())
   businessId   String
@@ -239,6 +238,7 @@ model SubscriptionPayment {
   method       PaymentMethod @default(MPESA)
   reference    String?       
   provider     String        @default("INTASEND") 
+  rawPayload   Json?         // <-- ADDED THIS LINE
   createdAt    DateTime      @default(now())
 
   business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)

@@ -176,8 +176,7 @@ export const intasendWebhook = async (req, res, next) => {
         return res.status(200).send('OK')
       }
 
-      // Use a transaction so if one thing fails, NOTHING saves. 
-      // This guarantees the Invoice, Payment, Subscription, and Business stay in sync.
+      // Use a transaction so if one thing fails, NOTHING saves.
       await prisma.$transaction(async (tx) => {
         
         // Step A: Mark Invoice as Paid
@@ -190,7 +189,7 @@ export const intasendWebhook = async (req, res, next) => {
           }
         })
 
-        // Step B: Create the Payment History Record
+        // Step B: Create the Payment History Record (Including rawPayload)
         await tx.subscriptionPayment.create({
           data: {
             businessId: invoice.businessId,
@@ -199,7 +198,7 @@ export const intasendWebhook = async (req, res, next) => {
             method: 'MPESA',
             reference: event.provider_ref || event.invoice_id,
             provider: 'INTASEND',
-            rawPayload: event
+            rawPayload: event // <-- Now this works because it's in schema.prisma
           }
         })
 

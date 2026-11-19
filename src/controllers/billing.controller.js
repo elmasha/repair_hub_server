@@ -134,14 +134,20 @@ export const intasendWebhook = async (req, res, next) => {
   try {
     const event = req.body
 
+    // 1. Verify Challenge
     if (event.challenge !== process.env.INTASEND_WEBHOOK_CHALLENGE) {
+      console.log('❌ Challenge Mismatch. Received:', event.challenge)
       return res.status(401).send('Invalid challenge')
     }
 
+    // 2. Only process COMPLETE events (Ignore PROCESSING)
     if (event.topic === 'collection_event' && event.state === 'COMPLETE') {
       const apiRef = event.api_ref 
       const intasendInvoiceId = event.invoice_id
       
+      // Extract the M-Pesa Receipt (e.g., "UKJLF2KKV1")
+      const mpesaReceipt = event.provider_ref || event.mpesa_reference || event.invoice_id
+
       let planCode = ''
       let invoiceNumber = ''
 
@@ -151,8 +157,9 @@ export const intasendWebhook = async (req, res, next) => {
          planCode = parts[1]
       }
 
-      console.log(`[WEBHOOK] Processing: ${invoiceNumber}, Plan: ${planCode}`)
+      console.log(`[WEBHOOK] Processing COMPLETE payment for: ${invoiceNumber}, Receipt: ${mpesaReceipt}`)
 
+      // 3. Find the invoice
       const invoice = await prisma.invoice.findFirst({
         where: { 
           OR: [
@@ -163,50 +170,59 @@ export const intasendWebhook = async (req, res, next) => {
       })
 
       if (!invoice) {
-        console.error(`[WEBHOOK] Invoice NOT FOUND in DB for:`, invoiceNumber)
+        console.error(`[WEBHOOK] ❌ Invoice NOT FOUND in DB: ${invoiceNumber}`)
         return res.status(200).send('OK') 
       }
 
       if (invoice.status === 'paid') {
-        console.log(`[WEBHOOK] Invoice ${invoice.invoiceNumber} is already paid.`)
+        console.log(`[WEBHOOK] Invoice ${invoice.invoiceNumber} is already marked PAID. Skipping.`)
         return res.status(200).send('OK') 
       }
 
       const plan = await prisma.plan.findUnique({ where: { code: planCode } })
       if (!plan) {
-        console.error(`[WEBHOOK] Plan NOT FOUND for code:`, planCode)
+        console.error(`[WEBHOOK] ❌ Plan NOT FOUND: ${planCode}`)
         return res.status(200).send('OK')
       }
 
+      // 4. Update Database via Transaction
       try {
         await prisma.$transaction(async (tx) => {
           
-          console.log(`[WEBHOOK] Updating Invoice to PAID...`)
+          // A. Mark Invoice as PAID and save the M-Pesa Receipt
           await tx.invoice.update({
             where: { id: invoice.id },
             data: { 
               status: 'paid', 
               paidAt: new Date(), 
-              reference: event.provider_ref || event.invoice_id 
+              reference: mpesaReceipt // <--- Saved here
             }
           })
 
-          console.log(`[WEBHOOK] Creating SubscriptionPayment...`)
+          // B. Create Payment History with the M-Pesa Receipt
           await tx.subscriptionPayment.create({
             data: {
               businessId: invoice.businessId,
               invoiceId: invoice.id,
               amount: invoice.amountKes,
               method: 'MPESA',
-              reference: event.provider_ref || event.invoice_id,
+              reference: mpesaReceipt, // <--- Saved here
               provider: 'INTASEND',
-              rawPayload: event 
+              rawPayload: event
             }
           })
 
-          console.log(`[WEBHOOK] Updating Subscription...`)
-          const periodEnd = new Date()
-          periodEnd.setMonth(periodEnd.getMonth() + 1)
+          // C. Extend Subscription
+          const sub = await tx.subscription.findUnique({
+            where: { businessId: invoice.businessId }
+          })
+
+          const baseDate = sub && sub.currentPeriodEnd && sub.currentPeriodEnd > new Date() 
+            ? new Date(sub.currentPeriodEnd) 
+            : new Date()
+            
+          const newPeriodEnd = new Date(baseDate)
+          newPeriodEnd.setDate(newPeriodEnd.getDate() + 30)
 
           await tx.subscription.upsert({
             where: { businessId: invoice.businessId },
@@ -215,26 +231,25 @@ export const intasendWebhook = async (req, res, next) => {
               planId: plan.id,
               status: 'ACTIVE',
               currentPeriodStart: new Date(),
-              currentPeriodEnd: periodEnd
+              currentPeriodEnd: newPeriodEnd
             },
             update: {
               planId: plan.id,
               status: 'ACTIVE',
-              currentPeriodStart: new Date(),
-              currentPeriodEnd: periodEnd
+              currentPeriodEnd: newPeriodEnd
             }
           })
 
-          console.log(`[WEBHOOK] Updating Business Status...`)
+          // D. Activate Business
           await tx.business.update({
             where: { id: invoice.businessId },
             data: { status: 'ACTIVE' }
           })
 
-          console.log(`[WEBHOOK] ✅ Transaction Complete!`)
+          console.log(`[WEBHOOK] ✅ Transaction Complete! Receipt ${mpesaReceipt} saved.`)
         })
       } catch (txError) {
-        console.error(`[WEBHOOK TRANSACTION FAILED] ❌`, txError)
+        console.error(`[WEBHOOK] ❌ TRANSACTION FAILED:`, txError)
       }
     }
 
@@ -244,7 +259,6 @@ export const intasendWebhook = async (req, res, next) => {
     res.status(200).send('OK') 
   }
 }
-
 // 6. Get Subscription Payment History (Protected)
 export const getPaymentHistory = async (req, res, next) => {
   try {

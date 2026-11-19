@@ -79,6 +79,10 @@ export const initiateIntaSendPayment = async (req, res, next) => {
       }
     })
 
+    // IntaSend requires api_ref to be alphanumeric. Remove dashes and underscores.
+    const cleanInvoice = invoiceNumber.replace(/[^a-zA-Z0-9]/g, '')
+    const apiRef = `${cleanInvoice}_${plan.code}` // e.g., INV17123456789_starter
+
     // Call IntaSend API to create a checkout session
     const response = await fetch('https://api.intasend.com/api/v1/checkout/', {
       method: 'POST',
@@ -90,7 +94,7 @@ export const initiateIntaSendPayment = async (req, res, next) => {
         amount: plan.priceKes,
         email: req.user.email || 'billing@repairhub.com',
         currency: 'KES',
-        api_ref: `${invoiceNumber}_${plan.code}`, // Pass plan code so webhook knows what they bought
+        api_ref: apiRef, // Pass plan code so webhook knows what they bought
         comment: `Upgrade to ${plan.name}`,
         redirect_url: `${process.env.FRONTEND_URL || 'https://repairhubweb.netlify.app'}/dashboard/billing?success=true`
       })
@@ -99,7 +103,11 @@ export const initiateIntaSendPayment = async (req, res, next) => {
     const data = await response.json()
 
     if (!response.ok || data.errors) {
-      return res.status(400).json({ error: 'Failed to create IntaSend session', details: data.errors })
+      console.error("INTASEND API ERROR:", data) // Logs to Railway so you can see the issue
+      return res.status(400).json({ 
+        error: data.detail || data.errors?.[0]?.message || 'Failed to create IntaSend session',
+        details: data 
+      })
     }
 
     // Save the IntaSend invoice ID to your DB
@@ -127,24 +135,25 @@ export const intasendWebhook = async (req, res, next) => {
 
     // 2. Check if it's a successful collection event
     if (event.topic === 'collection_event' && event.state === 'COMPLETE') {
-      const apiRef = event.api_ref // e.g. "INV-123456789_starter"
+      const apiRef = event.api_ref // e.g. "INV17123456789_starter"
       const intasendInvoiceId = event.invoice_id
       
-      // Extract invoiceNumber and planCode from api_ref
-      const [invoiceNumber, planCode] = apiRef.split('_')
+      // Extract planCode from api_ref. 
+      // Because cleanInvoice has no dashes, we can safely split by underscore
+      let planCode = ''
+      if (apiRef && apiRef.includes('_')) {
+         planCode = apiRef.split('_')[1]
+      }
 
-      // Find the invoice in your DB
+      // Find the invoice in your DB using the IntaSend ID (most reliable)
       const invoice = await prisma.invoice.findFirst({
         where: { 
-          OR: [
-            { invoiceNumber: invoiceNumber },
-            { externalId: intasendInvoiceId }
-          ]
+          externalId: intasendInvoiceId
         }
       })
 
       if (!invoice) {
-        console.error('Webhook: Invoice not found', apiRef)
+        console.error('Webhook: Invoice not found for IntaSend ID', intasendInvoiceId)
         return res.status(200).send('OK') // Return 200 so IntaSend stops retrying
       }
 

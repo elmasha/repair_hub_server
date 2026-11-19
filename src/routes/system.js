@@ -351,7 +351,7 @@ router.post('/business/:id/impersonate', async (req, res, next) => {
 })
 
 // ---------------------------------------------------------------------------
-// 5. Mark Invoice as Paid (Manual M-Pesa Verification)
+// 5. Mark Invoice as Paid (Manual M-Pesa Verification)...
 // ---------------------------------------------------------------------------
 
 router.patch('/invoice/:id/pay', async (req, res, next) => {
@@ -362,12 +362,17 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
     }).safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() })
 
-    const invoice = await prisma.invoice.findUnique({ where: { id: req.params.id } })
+    // Fetch the invoice AND the business/subscription
+    const invoice = await prisma.invoice.findUnique({ 
+      where: { id: req.params.id },
+      include: { business: { include: { subscription: true } } } 
+    })
     if (!invoice) return res.status(404).json({ error: 'Invoice not found' })
     if (invoice.status === 'paid') {
       return res.status(409).json({ error: 'Invoice already marked paid' })
     }
 
+    // 1. Mark the invoice as paid
     await prisma.invoice.update({
       where: { id: req.params.id },
       data: {
@@ -376,6 +381,31 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
         paymentReference: parsed.data.reference,
       },
     })
+
+    // 2. AUTOMATICALLY EXTEND THEIR SUBSCRIPTION
+    if (invoice.business.subscription) {
+      const sub = invoice.business.subscription
+      
+      // Extend from the later of "now" and the current period end
+      const base = sub.currentPeriodEnd > new Date() ? sub.currentPeriodEnd : new Date()
+      const newPeriodEnd = new Date(base)
+      newPeriodEnd.setDate(newPeriodEnd.getDate() + 30) // Add 30 days
+
+      // FIX: Use businessId instead of id, since Subscription is a 1:1 relation
+      await prisma.subscription.update({
+        where: { businessId: invoice.businessId }, 
+        data: { 
+          currentPeriodEnd: newPeriodEnd,
+          status: 'ACTIVE' 
+        },
+      })
+      
+      // Also reactivate the business just in case
+      await prisma.business.update({
+        where: { id: invoice.businessId },
+        data: { status: 'ACTIVE' }
+      })
+    }
 
     await audit(req, 'INVOICE_MARKED_PAID', 'Invoice', req.params.id, {
       reference: parsed.data.reference,

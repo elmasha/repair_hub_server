@@ -20,7 +20,7 @@ export const register = async (req, res, next) => {
     }
 
     const { business, branch, user } = await prisma.$transaction(async (tx) => {
-      const trialEndsAt = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000) // 14 days
+      const trialEndsAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) // 7 days
       
       // 1. Create Business WITH the subscription
       const business = await tx.business.create({ 

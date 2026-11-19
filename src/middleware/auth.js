@@ -10,32 +10,29 @@ export async function requireAuth(req, res, next) {
   }
 
   try {
-    const decoded = verifyAccessToken(token) 
-    
-    // If a SUPER_ADMIN is accessing shop routes (or no businessId is present)
+    const decoded = verifyAccessToken(token)
+
     if (!decoded.businessId) {
       req.user = decoded
       return next()
     }
 
-    // Fetch the business and its active subscription/plan
     const business = await prisma.business.findUnique({
       where: { id: decoded.businessId },
-      include: { subscription: { include: { plan: true } } }
+      include: { subscription: { include: { plan: true } } },
     })
 
     if (!business) {
       return res.status(401).json({ error: 'Business not found' })
     }
 
-    // 1. THE KILL SWITCH: Enforce suspension
-    if (business.status === 'SUSPENDED') {
-      return res.status(403).json({ 
-        error: 'Your account is suspended. Please contact support to settle your outstanding invoice.' 
+    // Case-insensitive suspension check
+    if (business.status?.toUpperCase() === 'SUSPENDED') {
+      return res.status(403).json({
+        error: 'Your account is suspended. Please contact support to settle your outstanding invoice.',
       })
     }
 
-    // 2. Attach everything to the request for controllers to use
     req.user = decoded
     req.business = business
     req.plan = business.subscription?.plan || null
@@ -50,35 +47,38 @@ export async function requireAuth(req, res, next) {
 export function requireRole(...roles) {
   return (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: 'Unauthenticated' })
-    if (!roles.includes(req.user.role)) {
+    const allowed = roles.map((r) => r.toUpperCase())
+    const current = (req.user.role || '').toUpperCase()
+    if (!allowed.includes(current)) {
       return res.status(403).json({ error: 'Forbidden: Insufficient permissions' })
     }
     next()
   }
 }
 
-// NEW: Block access if they haven't paid
 export function requireActiveSubscription(req, res, next) {
-  if (req.user?.role === 'SUPER_ADMIN') return next()
+  if ((req.user?.role || '').toUpperCase() === 'SUPER_ADMIN') return next()
 
   const sub = req.business?.subscription
+  const bizStatus = (req.business?.status || '').toLowerCase()
 
+  // No subscription row yet → trust the business status
   if (!sub) {
-    return res.status(403).json({ 
-      error: 'No active subscription found. Please contact support.' 
+    if (['trial', 'active'].includes(bizStatus)) return next()
+    return res.status(403).json({
+      error: 'No active subscription. Please complete billing to continue.',
     })
   }
 
   if (!['ACTIVE', 'TRIAL'].includes(sub.status)) {
-    // CRITICAL: The word "suspended" or "billing" must be in this string
-    return res.status(403).json({ 
-      error: `Your subscription is ${sub.status.toLowerCase()}. Please settle your billing to restore access.` 
+    return res.status(403).json({
+      error: `Your subscription is ${sub.status.toLowerCase()}. Please settle your billing to restore access.`,
     })
   }
 
   if (sub.currentPeriodEnd && new Date(sub.currentPeriodEnd) < new Date()) {
-    return res.status(403).json({ 
-      error: 'Your subscription has expired. Please renew to continue.' 
+    return res.status(403).json({
+      error: 'Your subscription has expired. Please renew to continue.',
     })
   }
 

@@ -140,37 +140,42 @@ export const intasendWebhook = async (req, res, next) => {
       return res.status(401).send('Invalid challenge')
     }
 
-    // 2. Only process COMPLETE events (Ignore PROCESSING)
+    // 2. Only process COMPLETE events
     if (event.topic === 'collection_event' && event.state === 'COMPLETE') {
       const apiRef = event.api_ref 
       const intasendInvoiceId = event.invoice_id
       
-      // Extract the M-Pesa Receipt (e.g., "UKJLF2KKV1")
+      // Initial receipt from webhook payload
       const mpesaReceipt = event.provider_ref || event.mpesa_reference || event.invoice_id
 
       let planCode = ''
       let invoiceNumber = ''
 
-      if (apiRef && apiRef.includes('_')) {
-         const parts = apiRef.split('_')
-         invoiceNumber = parts[0]
-         planCode = parts[1]
+      // Safe parsing
+      if (apiRef) {
+        if (apiRef.includes('_')) {
+          const parts = apiRef.split('_')
+          invoiceNumber = parts[0]
+          planCode = parts[1]
+        } else {
+          invoiceNumber = apiRef
+        }
       }
 
-      console.log(`[WEBHOOK] Processing COMPLETE payment for: ${invoiceNumber}, Receipt: ${mpesaReceipt}`)
+      console.log(`[WEBHOOK] Processing COMPLETE payment for: ${invoiceNumber || intasendInvoiceId}`)
 
       // 3. Find the invoice
       const invoice = await prisma.invoice.findFirst({
         where: { 
           OR: [
-            { invoiceNumber: invoiceNumber },
+            ...(invoiceNumber ? [{ invoiceNumber }] : []),
             { externalId: intasendInvoiceId }
           ]
         }
       })
 
       if (!invoice) {
-        console.error(`[WEBHOOK] ❌ Invoice NOT FOUND in DB: ${invoiceNumber}`)
+        console.error(`[WEBHOOK] ❌ Invoice NOT FOUND in DB: ${invoiceNumber || intasendInvoiceId}`)
         return res.status(200).send('OK') 
       }
 
@@ -179,17 +184,21 @@ export const intasendWebhook = async (req, res, next) => {
         return res.status(200).send('OK') 
       }
 
-      const plan = await prisma.plan.findUnique({ where: { code: planCode } })
+      // 4. Find the Plan (Fallback to current plan if planCode is missing)
+      const plan = planCode 
+        ? await prisma.plan.findUnique({ where: { code: planCode } })
+        : await prisma.subscription.findUnique({ where: { businessId: invoice.businessId }, include: { plan: true } }).then(s => s?.plan)
+
       if (!plan) {
-        console.error(`[WEBHOOK] ❌ Plan NOT FOUND: ${planCode}`)
+        console.error(`[WEBHOOK] ❌ Plan NOT FOUND`)
         return res.status(200).send('OK')
       }
 
-      // 4. Update Database via Transaction
+      // 5. Update Database via Transaction
       try {
         await prisma.$transaction(async (tx) => {
           
-          // A. Mark Invoice as PAID and save the M-Pesa Receipt
+          // A. Mark Invoice as PAID
           await tx.invoice.update({
             where: { id: invoice.id },
             data: { 
@@ -199,7 +208,7 @@ export const intasendWebhook = async (req, res, next) => {
             }
           })
 
-          // B. Create Payment History with the M-Pesa Receipt
+          // B. Create Payment History
           await tx.subscriptionPayment.create({
             data: {
               businessId: invoice.businessId,
@@ -248,8 +257,30 @@ export const intasendWebhook = async (req, res, next) => {
 
           console.log(`[WEBHOOK] ✅ Transaction Complete! Receipt ${mpesaReceipt} saved.`)
         })
+        
+        // 🔥 6. Now that the DB is updated, query IntaSend to confirm & log the official status
+        try {
+          const statusResponse = await fetch('https://api.intasend.com/api/v1/payment/status/', {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${process.env.INTASEND_SECRET_KEY}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ invoice_id: intasendInvoiceId })
+          })
 
-        // 🔥 5. Notify the specific user's browser instantly via Socket.IO
+          const statusData = await statusResponse.json()
+          
+          if (statusResponse.ok && statusData.invoice) {
+            console.log(`[WEBHOOK VERIFIED] IntaSend confirms state: ${statusData.invoice.state}, Ref: ${statusData.invoice.provider_ref}`)
+          } else {
+            console.warn(`[WEBHOOK WARNING] DB updated, but IntaSend status query failed:`, statusData)
+          }
+        } catch (err) {
+          console.warn(`[WEBHOOK WARNING] DB updated, but could not reach IntaSend API:`, err.message)
+        }
+
+        // 🔥 7. Notify the browser
         const io = req.app.get('io')
         if (io) {
           io.to(`business_${invoice.businessId}`).emit('payment_success', {
@@ -290,8 +321,7 @@ export const getPaymentHistory = async (req, res, next) => {
   }
 }
 
-// 7. Query IntaSend Payment Status (Protected) 
-// <-- ADDED THIS NEW CONTROLLER
+// 7. Query IntaSend Payment Status (Protected) - Fallback for frontend
 export const checkPaymentStatus = async (req, res, next) => {
   try {
     const { invoiceId } = req.params
@@ -300,7 +330,6 @@ export const checkPaymentStatus = async (req, res, next) => {
       return res.status(400).json({ error: 'Invoice ID is required' })
     }
 
-    // Call IntaSend directly from the backend to avoid CORS
     const response = await fetch('https://api.intasend.com/api/v1/payment/status/', {
       method: 'POST',
       headers: {

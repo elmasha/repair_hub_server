@@ -212,6 +212,7 @@ model Invoice {
   id             String         @id @default(cuid())
   businessId     String
   invoiceNumber  String
+  externalId     String?        // <-- Added for IntaSend invoice_id tracking
   amountKes      Float
   status         String         @default("pending") // pending | paid | failed
   paidAt         DateTime?

@@ -28,7 +28,7 @@ export const getSubscription = async (req, res, next) => {
   }
 }
 
-// 3. Submit Manual M-Pesa Payment (Protected)
+// 3. Submit Manual M-Pesa Payment (Protected - Fallback method)
 export const submitManualPayment = async (req, res, next) => {
   try {
     const { planCode, mpesaCode } = req.body
@@ -55,5 +55,152 @@ export const submitManualPayment = async (req, res, next) => {
     res.json({ success: true, message: 'Payment submitted for review' })
   } catch (error) {
     next(error)
+  }
+}
+
+// 4. Initiate Automated IntaSend Checkout (Protected)
+export const initiateIntaSendPayment = async (req, res, next) => {
+  try {
+    const { planCode } = req.body
+    const { businessId } = req.user 
+
+    const plan = await prisma.plan.findUnique({ where: { code: planCode } })
+    if (!plan) return res.status(404).json({ error: 'Plan not found' })
+
+    // Create a pending invoice in your DB first
+    const invoiceNumber = `INV-${Date.now()}`
+    const invoice = await prisma.invoice.create({
+      data: {
+        businessId,
+        invoiceNumber,
+        amountKes: plan.priceKes,
+        status: 'pending',
+        method: 'MPESA' 
+      }
+    })
+
+    // Call IntaSend API to create a checkout session
+    const response = await fetch('https://api.intasend.com/api/v1/checkout/', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${process.env.INTASEND_SECRET_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        amount: plan.priceKes,
+        email: req.user.email || 'billing@repairhub.com',
+        currency: 'KES',
+        api_ref: `${invoiceNumber}_${plan.code}`, // Pass plan code so webhook knows what they bought
+        comment: `Upgrade to ${plan.name}`,
+        redirect_url: `${process.env.FRONTEND_URL || 'https://repairhubweb.netlify.app'}/dashboard/billing?success=true`
+      })
+    })
+
+    const data = await response.json()
+
+    if (!response.ok || data.errors) {
+      return res.status(400).json({ error: 'Failed to create IntaSend session', details: data.errors })
+    }
+
+    // Save the IntaSend invoice ID to your DB
+    await prisma.invoice.update({
+      where: { id: invoice.id },
+      data: { externalId: data.invoice.invoice_id }
+    })
+
+    // Send the checkout URL back to the frontend to redirect
+    res.json({ checkoutUrl: data.url })
+  } catch (error) {
+    next(error)
+  }
+}
+
+// 5. IntaSend Webhook Handler (Public - No Auth)
+export const intasendWebhook = async (req, res, next) => {
+  try {
+    const event = req.body
+
+    // 1. Verify challenge to ensure it's actually IntaSend calling
+    if (event.challenge !== process.env.INTASEND_WEBHOOK_CHALLENGE) {
+      return res.status(401).send('Invalid challenge')
+    }
+
+    // 2. Check if it's a successful collection event
+    if (event.topic === 'collection_event' && event.state === 'COMPLETE') {
+      const apiRef = event.api_ref // e.g. "INV-123456789_starter"
+      const intasendInvoiceId = event.invoice_id
+      
+      // Extract invoiceNumber and planCode from api_ref
+      const [invoiceNumber, planCode] = apiRef.split('_')
+
+      // Find the invoice in your DB
+      const invoice = await prisma.invoice.findFirst({
+        where: { 
+          OR: [
+            { invoiceNumber: invoiceNumber },
+            { externalId: intasendInvoiceId }
+          ]
+        }
+      })
+
+      if (!invoice) {
+        console.error('Webhook: Invoice not found', apiRef)
+        return res.status(200).send('OK') // Return 200 so IntaSend stops retrying
+      }
+
+      if (invoice.status === 'paid') {
+        return res.status(200).send('OK') // Already processed
+      }
+
+      // 3. Update Invoice to Paid
+      await prisma.invoice.update({
+        where: { id: invoice.id },
+        data: { 
+          status: 'paid', 
+          paidAt: new Date(), 
+          reference: event.provider_ref || event.invoice_id 
+        }
+      })
+
+      // 4. Find the plan they bought
+      const plan = await prisma.plan.findUnique({
+        where: { code: planCode }
+      })
+
+      if (plan) {
+        // 5. Upgrade their Subscription! (1 month period)
+        const periodEnd = new Date()
+        periodEnd.setMonth(periodEnd.getMonth() + 1) 
+
+        await prisma.subscription.upsert({
+          where: { businessId: invoice.businessId },
+          create: {
+            businessId: invoice.businessId,
+            planId: plan.id,
+            status: 'ACTIVE',
+            currentPeriodStart: new Date(),
+            currentPeriodEnd: periodEnd
+          },
+          update: {
+            planId: plan.id,
+            status: 'ACTIVE',
+            currentPeriodStart: new Date(),
+            currentPeriodEnd: periodEnd
+          }
+        })
+
+        // 6. Update the Business status to ACTIVE
+        await prisma.business.update({
+          where: { id: invoice.businessId },
+          data: { status: 'ACTIVE' }
+        })
+      }
+    }
+
+    // Always return 200 to acknowledge receipt
+    res.status(200).send('OK')
+  } catch (error) {
+    console.error('Webhook Error:', error)
+    res.status(200).send('OK') // Always 200 so they don't retry
   }
 }

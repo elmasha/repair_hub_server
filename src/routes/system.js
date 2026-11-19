@@ -362,10 +362,7 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
     }).safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() })
 
-    // Force the ID to be whatever your Prisma schema expects
-    // If your DB uses Strings (CUID), leave it as req.params.id.
-    // If your DB uses Int, use parseInt(req.params.id, 10).
-    const invoiceId = req.params.id 
+    const invoiceId = req.params.id
 
     const invoice = await prisma.invoice.findUnique({ 
       where: { id: invoiceId },
@@ -377,6 +374,7 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
       return res.status(409).json({ error: 'Invoice already marked paid' })
     }
 
+    // 1. Mark Invoice as Paid
     await prisma.invoice.update({
       where: { id: invoiceId },
       data: {
@@ -386,16 +384,18 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
       },
     })
 
+    // 2. Extend Subscription & Reactivate Business
     if (invoice.business.subscription) {
       const sub = invoice.business.subscription
       
-      // SAFETY CHECK: Ensure currentPeriodEnd is a valid Date
+      // Safely calculate new date
       const currentEnd = sub.currentPeriodEnd ? new Date(sub.currentPeriodEnd) : new Date()
       const base = currentEnd > new Date() ? currentEnd : new Date()
       const newPeriodEnd = new Date(base)
       newPeriodEnd.setDate(newPeriodEnd.getDate() + 30)
 
-      await prisma.subscription.update({
+      // Use updateMany to prevent "Record not found" errors
+      await prisma.subscription.updateMany({
         where: { businessId: invoice.businessId }, 
         data: { 
           currentPeriodEnd: newPeriodEnd,
@@ -416,9 +416,8 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
 
     res.json({ success: true })
   } catch (error) { 
-    // THIS WILL PRINT THE EXACT ERROR IN RAILWAY LOGS
-    console.error('--- 500 ERROR ON INVOICE PAY ---')
-    console.error(error)
+    // This prints the exact crash reason in your Railway Terminal
+    console.error('❌ CRASH ON INVOICE PAY:', error)
     next(error) 
   }
 })

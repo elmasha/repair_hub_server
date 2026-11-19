@@ -244,28 +244,8 @@ export const intasendWebhook = async (req, res, next) => {
 
           console.log(`[WEBHOOK] ✅ Transaction Complete! Receipt ${mpesaReceipt} saved.`)
         })
-        
-        try {
-          const statusResponse = await fetch('https://api.intasend.com/api/v1/payment/status/', {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${process.env.INTASEND_SECRET_KEY}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({ invoice_id: intasendInvoiceId })
-          })
 
-          const statusData = await statusResponse.json()
-          
-          if (statusResponse.ok && statusData.invoice) {
-            console.log(`[WEBHOOK VERIFIED] IntaSend confirms state: ${statusData.invoice.state}, Ref: ${statusData.invoice.provider_ref}`)
-          } else {
-            console.warn(`[WEBHOOK WARNING] DB updated, but IntaSend status query failed:`, statusData)
-          }
-        } catch (err) {
-          console.warn(`[WEBHOOK WARNING] DB updated, but could not reach IntaSend API:`, err.message)
-        }
-
+        // Notify browser
         const io = req.app.get('io')
         if (io) {
           io.to(`business_${invoice.businessId}`).emit('payment_success', {
@@ -315,7 +295,8 @@ export const getPaymentHistory = async (req, res, next) => {
     next(error)
   }
 }
-// 7. Query IntaSend Payment Status & Update DB if Paid (Protected)
+
+// 7. Query IntaSend Payment Status (Protected)
 export const checkPaymentStatus = async (req, res, next) => {
   try {
     const { invoiceId } = req.params
@@ -343,7 +324,7 @@ export const checkPaymentStatus = async (req, res, next) => {
       })
     }
 
-    // 2. If IntaSend says COMPLETE, force the database update (acts like a manual webhook)
+    // 2. If IntaSend says COMPLETE, force the database update
     if (data.invoice && data.invoice.state === 'COMPLETE') {
       const invoice = await prisma.invoice.findFirst({
         where: { 
@@ -382,7 +363,7 @@ export const checkPaymentStatus = async (req, res, next) => {
                 provider: 'INTASEND',
                 rawPayload: data
               },
-              update: {} // Do nothing if it already exists
+              update: {}
             })
 
             const sub = await tx.subscription.findUnique({
@@ -416,7 +397,6 @@ export const checkPaymentStatus = async (req, res, next) => {
             })
           })
           
-          // Notify browser if connected
           const io = req.app.get('io')
           if (io) {
             io.to(`business_${invoice.businessId}`).emit('payment_success', {

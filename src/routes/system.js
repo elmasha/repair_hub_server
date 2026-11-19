@@ -4,7 +4,7 @@ import rateLimit from 'express-rate-limit'
 import { prisma } from '../lib/prisma.js'
 import { verifyPassword, signAccessToken } from '../lib/auth.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
-import { sendInvoiceEmail } from '../lib/mailer.js' // <-- Added import
+import { sendInvoiceEmail } from '../lib/mailer.js'
 
 const router = Router()
 
@@ -351,7 +351,7 @@ router.post('/business/:id/impersonate', async (req, res, next) => {
 })
 
 // ---------------------------------------------------------------------------
-// 5. Mark Invoice as Paid (Manual M-Pesa Verification)...
+// 5. Mark Invoice as Paid (Manual M-Pesa Verification)
 // ---------------------------------------------------------------------------
 
 router.patch('/invoice/:id/pay', async (req, res, next) => {
@@ -362,39 +362,33 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
     }).safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() })
 
-    const invoiceId = req.params.id
-
     const invoice = await prisma.invoice.findUnique({ 
-      where: { id: invoiceId },
+      where: { id: req.params.id },
       include: { business: { include: { subscription: true } } } 
     })
-    
     if (!invoice) return res.status(404).json({ error: 'Invoice not found' })
     if (invoice.status === 'paid') {
       return res.status(409).json({ error: 'Invoice already marked paid' })
     }
 
-    // 1. Mark Invoice as Paid
+    // 1. Mark the invoice as paid
     await prisma.invoice.update({
-      where: { id: invoiceId },
+      where: { id: req.params.id },
       data: {
         status: 'paid',
         paidAt: new Date(),
-        paymentReference: parsed.data.reference,
+        reference: parsed.data.reference, // FIXED: Prisma field is 'reference'
       },
     })
 
-    // 2. Extend Subscription & Reactivate Business
+    // 2. AUTOMATICALLY EXTEND THEIR SUBSCRIPTION
     if (invoice.business.subscription) {
       const sub = invoice.business.subscription
       
-      // Safely calculate new date
-      const currentEnd = sub.currentPeriodEnd ? new Date(sub.currentPeriodEnd) : new Date()
-      const base = currentEnd > new Date() ? currentEnd : new Date()
+      const base = sub.currentPeriodEnd > new Date() ? new Date(sub.currentPeriodEnd) : new Date()
       const newPeriodEnd = new Date(base)
       newPeriodEnd.setDate(newPeriodEnd.getDate() + 30)
 
-      // Use updateMany to prevent "Record not found" errors
       await prisma.subscription.updateMany({
         where: { businessId: invoice.businessId }, 
         data: { 
@@ -409,14 +403,13 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
       })
     }
 
-    await audit(req, 'INVOICE_MARKED_PAID', 'Invoice', invoiceId, {
+    await audit(req, 'INVOICE_MARKED_PAID', 'Invoice', req.params.id, {
       reference: parsed.data.reference,
       amountKes: parsed.data.amountKes ?? invoice.amountKes,
     })
 
     res.json({ success: true })
   } catch (error) { 
-    // This prints the exact crash reason in your Railway Terminal
     console.error('❌ CRASH ON INVOICE PAY:', error)
     next(error) 
   }

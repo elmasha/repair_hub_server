@@ -92,8 +92,8 @@ export const initiateIntaSendPayment = async (req, res, next) => {
       }
     })
 
-    const cleanInvoice = invoiceNumber.replace(/[^a-zA-Z0-9]/g, '')
-    const apiRef = `${cleanInvoice}_${plan.code}`
+    // FIXED: Do not strip the hyphen. Keep it exactly as it is in the database.
+    const apiRef = `${invoiceNumber}_${plan.code}`
 
     const response = await fetch('https://api.intasend.com/api/v1/payment/mpesa-stk-push/', {
       method: 'POST',
@@ -134,7 +134,9 @@ export const intasendWebhook = async (req, res, next) => {
   try {
     const event = req.body
 
+    // Added console log to help debug if the challenge keeps failing
     if (event.challenge !== process.env.INTASEND_WEBHOOK_CHALLENGE) {
+      console.log('❌ Challenge Mismatch. Received:', event.challenge, 'Expected:', process.env.INTASEND_WEBHOOK_CHALLENGE)
       return res.status(401).send('Invalid challenge')
     }
 
@@ -143,21 +145,26 @@ export const intasendWebhook = async (req, res, next) => {
       const intasendInvoiceId = event.invoice_id
       
       let planCode = ''
+      let invoiceNumber = ''
+
+      // Safe parsing of "INV-1795..._starter"
       if (apiRef && apiRef.includes('_')) {
-         planCode = apiRef.split('_')[1]
+         const parts = apiRef.split('_')
+         invoiceNumber = parts[0]
+         planCode = parts[1]
       }
 
       const invoice = await prisma.invoice.findFirst({
         where: { 
           OR: [
-            { invoiceNumber: apiRef.split('_')[0] },
+            { invoiceNumber: invoiceNumber },
             { externalId: intasendInvoiceId }
           ]
         }
       })
 
       if (!invoice) {
-        console.error('Webhook: Invoice not found', apiRef)
+        console.error('Webhook: Invoice not found for apiRef:', apiRef)
         return res.status(200).send('OK') 
       }
 

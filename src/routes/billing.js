@@ -5,7 +5,8 @@ import {
   submitManualPayment,
   initiateIntaSendPayment,
   intasendWebhook,
-  getPaymentHistory
+  getPaymentHistory,
+  checkPaymentStatus // <-- Import the new controller
 } from '../controllers/billing.controller.js'
 import { requireAuth } from '../middleware/auth.js'
 
@@ -21,10 +22,11 @@ router.post('/webhooks/intasend', intasendWebhook)
 router.use(requireAuth)
 
 router.get('/subscription', getSubscription)
-router.get('/history', getPaymentHistory) // <-- Added Payment History Route
+router.get('/history', getPaymentHistory) 
 router.post('/manual-subscribe', submitManualPayment)
-
-// IntaSend Checkout initiation
 router.post('/intasend-checkout', initiateIntaSendPayment)
+
+// 👇 New route for querying IntaSend directly from the backend
+router.get('/check-status/:invoiceId', checkPaymentStatus)
 
 export default router

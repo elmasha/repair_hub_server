@@ -289,3 +289,38 @@ export const getPaymentHistory = async (req, res, next) => {
     next(error)
   }
 }
+
+// 7. Query IntaSend Payment Status (Protected) 
+// <-- ADDED THIS NEW CONTROLLER
+export const checkPaymentStatus = async (req, res, next) => {
+  try {
+    const { invoiceId } = req.params
+
+    if (!invoiceId) {
+      return res.status(400).json({ error: 'Invoice ID is required' })
+    }
+
+    // Call IntaSend directly from the backend to avoid CORS
+    const response = await fetch('https://api.intasend.com/api/v1/payment/status/', {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${process.env.INTASEND_SECRET_KEY}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ invoice_id: invoiceId })
+    })
+
+    const data = await response.json()
+
+    if (!response.ok || data.errors) {
+      return res.status(400).json({ 
+        error: data.detail || 'Failed to query IntaSend status',
+        details: data 
+      })
+    }
+
+    res.json(data)
+  } catch (error) {
+    next(error)
+  }
+}

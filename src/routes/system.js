@@ -362,19 +362,23 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
     }).safeParse(req.body)
     if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() })
 
-    // Fetch the invoice AND the business/subscription
+    // Force the ID to be whatever your Prisma schema expects
+    // If your DB uses Strings (CUID), leave it as req.params.id.
+    // If your DB uses Int, use parseInt(req.params.id, 10).
+    const invoiceId = req.params.id 
+
     const invoice = await prisma.invoice.findUnique({ 
-      where: { id: req.params.id },
+      where: { id: invoiceId },
       include: { business: { include: { subscription: true } } } 
     })
+    
     if (!invoice) return res.status(404).json({ error: 'Invoice not found' })
     if (invoice.status === 'paid') {
       return res.status(409).json({ error: 'Invoice already marked paid' })
     }
 
-    // 1. Mark the invoice as paid
     await prisma.invoice.update({
-      where: { id: req.params.id },
+      where: { id: invoiceId },
       data: {
         status: 'paid',
         paidAt: new Date(),
@@ -382,16 +386,15 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
       },
     })
 
-    // 2. AUTOMATICALLY EXTEND THEIR SUBSCRIPTION
     if (invoice.business.subscription) {
       const sub = invoice.business.subscription
       
-      // Extend from the later of "now" and the current period end
-      const base = sub.currentPeriodEnd > new Date() ? sub.currentPeriodEnd : new Date()
+      // SAFETY CHECK: Ensure currentPeriodEnd is a valid Date
+      const currentEnd = sub.currentPeriodEnd ? new Date(sub.currentPeriodEnd) : new Date()
+      const base = currentEnd > new Date() ? currentEnd : new Date()
       const newPeriodEnd = new Date(base)
-      newPeriodEnd.setDate(newPeriodEnd.getDate() + 30) // Add 30 days
+      newPeriodEnd.setDate(newPeriodEnd.getDate() + 30)
 
-      // FIX: Use businessId instead of id, since Subscription is a 1:1 relation
       await prisma.subscription.update({
         where: { businessId: invoice.businessId }, 
         data: { 
@@ -400,20 +403,24 @@ router.patch('/invoice/:id/pay', async (req, res, next) => {
         },
       })
       
-      // Also reactivate the business just in case
       await prisma.business.update({
         where: { id: invoice.businessId },
         data: { status: 'ACTIVE' }
       })
     }
 
-    await audit(req, 'INVOICE_MARKED_PAID', 'Invoice', req.params.id, {
+    await audit(req, 'INVOICE_MARKED_PAID', 'Invoice', invoiceId, {
       reference: parsed.data.reference,
       amountKes: parsed.data.amountKes ?? invoice.amountKes,
     })
 
     res.json({ success: true })
-  } catch (error) { next(error) }
+  } catch (error) { 
+    // THIS WILL PRINT THE EXACT ERROR IN RAILWAY LOGS
+    console.error('--- 500 ERROR ON INVOICE PAY ---')
+    console.error(error)
+    next(error) 
+  }
 })
 
 // ---------------------------------------------------------------------------

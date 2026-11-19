@@ -14,7 +14,6 @@ export const register = async (req, res, next) => {
   try {
     const { businessName, slug, email, ownerName, password } = registerSchema.parse(req.body)
     
-    // We need to find the starter plan to attach it to the new business
     const starterPlan = await prisma.plan.findUnique({ where: { code: 'starter' } })
     if (!starterPlan) {
       throw new Error('Starter plan not found. Did you run the database seed?')
@@ -40,7 +39,7 @@ export const register = async (req, res, next) => {
             }
           }
         },
-        include: { subscription: true } // return the sub
+        include: { subscription: true }
       })
 
       // 2. Create Main Branch
@@ -68,9 +67,7 @@ export const register = async (req, res, next) => {
     const accessToken = signAccessToken({ 
       sub: user.id, businessId: business.id, branchId: branch.id, role: user.role 
     })
-    
-    // FIX: Pass jti into the payload
-    const refreshToken = signRefreshToken({ sub: user.id, jti, businessId: business.id })
+    const refreshToken = signRefreshToken({ sub: user.id, jti })
 
     await prisma.refreshToken.create({
       data: { 
@@ -85,7 +82,7 @@ export const register = async (req, res, next) => {
       refreshToken, 
       user: { id: user.id, name: user.name, email: user.email, role: user.role },
       business: { id: business.id, name: business.name, status: business.status },
-      subscription: business.subscription // Send this to the frontend
+      subscription: business.subscription
     })
 
   } catch (error) {
@@ -110,8 +107,8 @@ export const login = async (req, res, next) => {
       return res.status(401).json({ error: 'Invalid email or password' })
     }
 
-    // Check the Enum status for hard blocks
-    if (user.business.status === 'SUSPENDED' || user.business.status === 'CANCELLED') {
+    // Hard block for suspended/cancelled businesses
+    if (['SUSPENDED', 'CANCELLED'].includes(user.business.status)) {
       return res.status(403).json({ 
         error: 'This account has been suspended. Please contact support.',
         code: 'ACCOUNT_SUSPENDED'
@@ -122,9 +119,7 @@ export const login = async (req, res, next) => {
     const accessToken = signAccessToken({ 
       sub: user.id, businessId: user.businessId, branchId: user.branchId, role: user.role 
     })
-    
-    // FIX: Pass jti into the payload
-    const refreshToken = signRefreshToken({ sub: user.id, jti, businessId: user.businessId })
+    const refreshToken = signRefreshToken({ sub: user.id, jti })
 
     await prisma.refreshToken.create({
       data: { 
@@ -143,7 +138,37 @@ export const login = async (req, res, next) => {
         name: user.business.name,
         status: user.business.status 
       },
-      subscription: user.business.subscription // Send this to the frontend
+      subscription: user.business.subscription
+    })
+  } catch (error) {
+    next(error)
+  }
+}
+
+// --- ME (For Nuxt Server Init) ---
+export const me = async (req, res, next) => {
+  try {
+    // req.user and req.business are populated by requireAuth
+    const sub = req.business?.subscription
+    
+    res.json({
+      user: {
+        id: req.user.sub,
+        name: req.user.name,
+        email: req.user.email,
+        role: req.user.role,
+      },
+      business: {
+        id: req.business.id,
+        name: req.business.name,
+        status: req.business.status
+      },
+      subscription: sub ? {
+        id: sub.id,
+        status: sub.status,
+        trialEndsAt: sub.trialEndsAt,
+        currentPeriodEnd: sub.currentPeriodEnd
+      } : null
     })
   } catch (error) {
     next(error)
@@ -162,7 +187,6 @@ export const createStaff = async (req, res, next) => {
     const existing = await prisma.user.findUnique({ where: { email } })
     if (existing) return res.status(400).json({ error: 'Email is already in use.' })
 
-    // Make sure the role is uppercase to match the Enum
     const staffRole = (role || 'CASHIER').toUpperCase()
 
     const user = await prisma.user.create({

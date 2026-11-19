@@ -42,7 +42,6 @@ router.post('/refresh', async (req, res, next) => {
     if (!stored || stored.revokedAt || stored.expiresAt < new Date())
       return res.status(401).json({ error: 'Refresh token revoked or expired' })
 
-    // Rotate: revoke old row first
     await prisma.refreshToken.update({
       where: { id: stored.id },
       data: { revokedAt: new Date() },
@@ -105,11 +104,25 @@ router.post('/logout', async (req, res, next) => {
   }
 })
 
-// ── Current user (FIXED to include subscription) ─────
-router.get('/me', requireAuth, async (req, res, next) => {
+// ── Current user (bypasses hard block so frontend can see suspension) ─────
+router.get('/me', async (req, res, next) => {
   try {
+    const header = req.headers.authorization || ''
+    const [scheme, token] = header.split(' ')
+    
+    if (scheme !== 'Bearer' || !token) {
+      return res.status(401).json({ error: 'Missing token' })
+    }
+
+    let decoded
+    try {
+      decoded = verifyAccessToken(token)
+    } catch {
+      return res.status(401).json({ error: 'Invalid token' })
+    }
+
     const user = await prisma.user.findUnique({
-      where: { id: req.user.sub },
+      where: { id: decoded.sub },
       select: {
         id: true,
         name: true,
@@ -127,12 +140,13 @@ router.get('/me', requireAuth, async (req, res, next) => {
         },
       },
     })
+
     if (!user) return res.status(404).json({ error: 'User not found' })
     
     res.json({
       user: { id: user.id, name: user.name, email: user.email, role: user.role },
       business: user.business,
-      subscription: user.business.subscription // <-- Critical for the frontend lock
+      subscription: user.business.subscription
     })
   } catch (e) {
     next(e)

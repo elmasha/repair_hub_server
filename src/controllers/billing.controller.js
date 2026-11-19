@@ -195,7 +195,7 @@ export const intasendWebhook = async (req, res, next) => {
             data: { 
               status: 'paid', 
               paidAt: new Date(), 
-              reference: mpesaReceipt // <--- Saved here
+              reference: mpesaReceipt
             }
           })
 
@@ -206,7 +206,7 @@ export const intasendWebhook = async (req, res, next) => {
               invoiceId: invoice.id,
               amount: invoice.amountKes,
               method: 'MPESA',
-              reference: mpesaReceipt, // <--- Saved here
+              reference: mpesaReceipt,
               provider: 'INTASEND',
               rawPayload: event
             }
@@ -248,6 +248,18 @@ export const intasendWebhook = async (req, res, next) => {
 
           console.log(`[WEBHOOK] ✅ Transaction Complete! Receipt ${mpesaReceipt} saved.`)
         })
+
+        // 🔥 5. Notify the specific user's browser instantly via Socket.IO
+        const io = req.app.get('io')
+        if (io) {
+          io.to(`business_${invoice.businessId}`).emit('payment_success', {
+            message: 'Payment successful! Your account has been upgraded.',
+            invoiceNumber: invoice.invoiceNumber,
+            receipt: mpesaReceipt
+          })
+          console.log(`[WEBHOOK] 📡 Socket emitted to business_${invoice.businessId}`)
+        }
+
       } catch (txError) {
         console.error(`[WEBHOOK] ❌ TRANSACTION FAILED:`, txError)
       }
@@ -259,6 +271,7 @@ export const intasendWebhook = async (req, res, next) => {
     res.status(200).send('OK') 
   }
 }
+
 // 6. Get Subscription Payment History (Protected)
 export const getPaymentHistory = async (req, res, next) => {
   try {

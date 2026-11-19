@@ -1,13 +1,10 @@
 import express from 'express'
 import cors from 'cors'
 import helmet from 'helmet'
+import { createServer } from 'http' // <-- Add this
+import { Server } from 'socket.io'  // <-- Add this
 import routes from './routes/index.js'
 import { notFound, errorHandler } from './middleware/error.js'
-
-// Optional: If you implement these later, uncomment them
-// import requestId from './middleware/requestId.js'
-// import requestLogger from './middleware/logger.js'
-// import { globalLimiter } from './middleware/rateLimit.js'
 
 export function createApp() {
   const app = express()
@@ -19,28 +16,25 @@ export function createApp() {
   // 2. Security & Middlewares
   app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }))
   
-  // 3. The exact CORS setup from your example
+  // 3. CORS setup
   app.use(cors({
     origin: [
-      'https://repairhubweb.netlify.app',   // Your main Netlify frontend
-      'https://admin-repairhub.netlify.app', // (Optional) Your future Admin Netlify site
+      'https://repairhubweb.netlify.app',
+      'https://admin-repairhub.netlify.app',
       'http://localhost:3000',
-      'http://localhost:4000'               // In case you run admin locally
+      'http://localhost:4000'
     ],
     credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], // Added PATCH for your repairs
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
     exposedHeaders: ['X-Request-Id']
   }))
 
-  // 4. Strict body limits (matches your example)
+  // 4. Strict body limits
   app.use(express.json({ limit: '256kb' }))
   app.use(express.urlencoded({ extended: false, limit: '64kb' }))
 
-  // app.use(requestId)
-  // app.use(requestLogger)
-
-  // 5. Root — friendly info page
+  // 5. Root info page
   app.get('/', (_req, res) => {
     res.json({
       service: 'RepairHub API',
@@ -55,25 +49,52 @@ export function createApp() {
         repairs:  '/api/repairs',
         inventory:'/api/parts',
         sales:    '/api/sales',
-        system:   '/api/system' // Your Super Admin route
+        system:   '/api/system'
       }
     })
   })
 
-  // 6. Health probe — required by Railway (placed at /api/health)
+  // 6. Health probe
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', db: 'mysql', ts: new Date().toISOString() })
   })
 
-  // 7. Rate Limiting (Uncomment once you create the file)
-  // app.use('/api', globalLimiter)
-
-  // 8. Mount all routes
+  // 7. Mount all routes
   app.use('/api', routes)
 
-  // 9. Error Handling
+  // 8. Error Handling
   app.use(notFound)
   app.use(errorHandler)
 
-  return app
+  // 9. Setup Socket.IO
+  const httpServer = createServer(app)
+  const io = new Server(httpServer, {
+    cors: {
+      origin: [
+        'https://repairhubweb.netlify.app',
+        'https://admin-repairhub.netlify.app',
+        'http://localhost:3000',
+        'http://localhost:4000'
+      ],
+      methods: ['GET', 'POST']
+    }
+  })
+
+  // Make io accessible in routes/controllers
+  app.set('io', io)
+
+  io.on('connection', (socket) => {
+    console.log('🔌 Client connected:', socket.id)
+
+    socket.on('join_business', (businessId) => {
+      socket.join(`business_${businessId}`)
+      console.log(`👤 User joined room: business_${businessId}`)
+    })
+
+    socket.on('disconnect', () => {
+      console.log('🔌 Client disconnected')
+    })
+  })
+
+  return { app, httpServer }
 }

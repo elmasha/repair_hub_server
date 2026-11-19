@@ -11,12 +11,12 @@ router.use(requireAuth)
 router.get('/', getRepairs)
 router.get('/:id', getRepair)
 //-----
-router.post('/', requireRole('OWNER', 'ADMIN', 'MANAGER', 'CASHIER'), createRepair)
-router.patch('/:id/status', requireRole('OWNER', 'ADMIN', 'MANAGER', 'TECHNICIAN'), updateRepairStatus)
+router.post('/',  createRepair)
+router.patch('/:id/status',  updateRepairStatus)
 
-router.post('/:id/parts', requireRole('OWNER', 'ADMIN', 'MANAGER', 'TECHNICIAN'), addPartToRepair)
-router.delete('/:id/parts/:partRowId', requireRole('OWNER', 'ADMIN', 'MANAGER'), removePartFromRepair)
+router.post('/:id/parts', addPartToRepair)
+router.delete('/:id/parts/:partRowId',  removePartFromRepair)
 
-router.post('/:id/payments', requireRole('OWNER', 'ADMIN', 'MANAGER', 'CASHIER'), addRepairPayment)
+router.post('/:id/payments', addRepairPayment)
 
 export default router
